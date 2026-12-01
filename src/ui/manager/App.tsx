@@ -57,6 +57,7 @@ import { BatchDownloads } from './BatchDownloads';
 import { Queues } from './Queues';
 import { queueStatus } from '../components/queue-status';
 import { SaveSetup } from './SaveSetup';
+import { Onboarding } from './Onboarding';
 import { exportDownloadList } from './export-list';
 import { browserNeedsReview } from '../../domain/browser-download';
 interface NativeOffer {
@@ -288,7 +289,7 @@ function JobCard({
             <Pause size={16} />
           </button>
         )}
-        {active && job.state !== 'PAUSING' && job.state !== 'EXPORTING' && (
+        {active && job.state !== 'PAUSING' && job.state !== 'EXPORTING' && !job.helperJob && (
           <button
             className="ds-icon-btn is-small"
             onClick={() => action('pause')}
@@ -350,7 +351,7 @@ function JobCard({
         {job.state === 'COMPLETED' &&
           (browser
             ? !job.browser?.missing && !job.browser?.erased
-            : job.savedDownloadId != null) && (
+            : job.savedDownloadId != null || job.exported) && (
             <button
               className="ds-icon-btn is-small is-accent"
               aria-label={`Show ${job.filename} in folder`}
@@ -509,11 +510,21 @@ export function App() {
     const handler = () => {
       const params = new URLSearchParams(location.hash.slice(1));
       if (params.has('add')) {
+        const media = params.get('media');
+        setInitialMedia(media === 'hls' || media === 'dash' ? media : undefined);
         setInitialUrl(params.get('add') ?? '');
         setAdd(true);
       }
       if (params.has('error')) setError(params.get('error') ?? 'Could not add this download.');
-      if (params.has('settings')) setView('settings');
+      if (params.has('settings')) {
+        const anchor = params.get('settings') || '';
+        setView('settings');
+        if (anchor) {
+          requestAnimationFrame(() =>
+            window.dispatchEvent(new CustomEvent('flux:settings-tab', { detail: anchor })),
+          );
+        }
+      }
       if (params.has('add') || params.has('error') || params.has('settings'))
         history.replaceState(null, '', location.pathname + location.search);
     };
@@ -920,6 +931,23 @@ export function App() {
             <div className="ds-notice is-error is-spaced" role="alert">
               <CircleAlert size={16} aria-hidden="true" />
               <span className="ds-notice-text">{error || snapshot.error}</span>
+              {(error || snapshot.error)?.includes('Companion Helper') && (
+                <button
+                  type="button"
+                  className="ds-btn is-outline is-small"
+                  onClick={() => {
+                    setError('');
+                    setView('settings');
+                    requestAnimationFrame(() =>
+                      window.dispatchEvent(
+                        new CustomEvent('flux:settings-tab', { detail: 'settings-helper' }),
+                      ),
+                    );
+                  }}
+                >
+                  Open helper settings
+                </button>
+              )}
               <button
                 className="ds-icon-btn is-small"
                 aria-label="Dismiss error"
@@ -931,7 +959,8 @@ export function App() {
           )}
           {view !== 'settings' &&
             !(snapshot.settings.interception && captureAccess) &&
-            !captureDismissed && (
+            !captureDismissed &&
+            (snapshot.settings.onboardingDone || snapshot.jobs.length > 0) && (
               <section className="ds-alert is-spaced" aria-label="Automatic download capture">
                 <ShieldCheck size={16} aria-hidden="true" />
                 <div className="ds-alert-body">
@@ -958,7 +987,13 @@ export function App() {
                 </div>
               </section>
             )}
-          {view !== 'settings' && <SaveSetup snapshot={snapshot} manager={manager} run={run} />}
+          {view !== 'settings' && <Onboarding snapshot={snapshot} manager={manager} run={run} />}
+          {view !== 'settings' &&
+            (snapshot.settings.onboardingDone ||
+              snapshot.jobs.length > 0 ||
+              snapshot.destination?.authorized === false) && (
+              <SaveSetup snapshot={snapshot} manager={manager} run={run} />
+            )}
           {offers.length > 0 && (
             <section
               className="native-offers"

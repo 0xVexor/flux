@@ -727,3 +727,96 @@
   border-bottom-left-radius: var(--ds-radius-xl);
   border-bottom-right-radius: var(--ds-radius-xl);
 }
+
+.onboarding-card {
+  border: 1px solid var(--border);
+  border-radius: var(--ds-radius-xl);
+  background: var(--surface);
+  padding: var(--ds-space-4);
+  margin-bottom: var(--ds-space-4);
+}
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-space-3);
+  margin-bottom: var(--ds-space-3);
+}
+.onboarding-title {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-2);
+  min-width: 0;
+}
+.onboarding-title > svg {
+  color: var(--accent);
+  flex: none;
+}
+.onboarding-title > strong {
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+.onboarding-sub {
+  font-size: var(--ds-text-xs);
+  color: var(--muted);
+}
+.onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-1);
+  flex: none;
+}
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--ds-space-3);
+}
+.onboarding-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ds-space-3);
+  padding: var(--ds-space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--ds-radius-lg);
+  background: var(--bg);
+}
+.onboarding-step-info {
+  display: flex;
+  align-items: center;
+  gap: var(--ds-space-2);
+  min-width: 0;
+}
+.onboarding-step-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.onboarding-step-text > strong {
+  font-size: var(--ds-text-sm);
+  font-weight: 500;
+  color: var(--text);
+}
+.onboarding-step-text > small {
+  font-size: var(--ds-text-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.onboarding-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex: none;
+}
+.onboarding-status.is-done {
+  border-color: var(--accent);
+  color: var(--accent);
+}

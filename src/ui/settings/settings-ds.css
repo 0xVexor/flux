@@ -133,7 +133,11 @@
 
 /* Fields */
 .settings-view
-  :is(input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='hidden']), select, textarea) {
+  :is(
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='hidden']),
+    select,
+    textarea
+  ) {
   box-sizing: border-box;
   width: 100%;
   height: var(--ds-h);
@@ -273,6 +277,10 @@
   border-color: var(--danger-border);
   background: var(--danger-soft);
   color: var(--danger);
+}
+.settings-view .notice code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .settings-view .success {
   display: inline-flex;

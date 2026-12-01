@@ -505,7 +505,7 @@ export function Details({
           {job.state === 'COMPLETED' &&
             (browser
               ? !job.browser?.missing && !job.browser?.erased
-              : job.savedDownloadId != null) && (
+              : job.savedDownloadId != null || job.exported) && (
               <button className="ds-btn is-primary" onClick={() => action('show')}>
                 Show in folder
               </button>

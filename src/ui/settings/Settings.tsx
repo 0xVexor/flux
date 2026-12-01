@@ -46,6 +46,115 @@ const categoryIcons = {
   Software: LayoutGrid,
   Other: File,
 };
+interface HelperState {
+  permission: boolean;
+  connected: boolean;
+  version?: string;
+  platform?: string;
+  ytdlp?: boolean;
+  extensionId?: string;
+  error?: string;
+}
+
+function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
+  const [helper, setHelper] = useState<HelperState | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const check = async () => {
+    if (!globalThis.chrome?.runtime?.id) return;
+    const result = (await chrome.runtime
+      .sendMessage({ type: 'native-helper-status' })
+      .catch(() => null)) as HelperState | null;
+    if (result) setHelper(result);
+  };
+
+  useEffect(() => {
+    void check();
+  }, []);
+
+  const connect = () =>
+    run(async () => {
+      if (!globalThis.chrome?.permissions) return;
+      const granted = await chrome.permissions.request({ permissions: ['nativeMessaging'] });
+      if (!granted) throw new Error('Chrome did not grant native messaging permission.');
+      await check();
+    });
+
+  const extId = helper?.extensionId ?? globalThis.chrome?.runtime?.id ?? '<extension-id>';
+  const installCmd = `node native-host/install.mjs --extension-id ${extId}`;
+  const isWin = typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows');
+
+  const downloadInstaller = () => {
+    const content = `@echo off\r\necho Run from the Flux project folder:\r\n${installCmd}\r\npause\r\n`;
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'install-flux-helper.bat';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  return (
+    <div className="form-stack">
+      <div className="folder-row">
+        <span className="folder-name">
+          {helper?.connected
+            ? `Connected (v${helper.version ?? '1.0.0'}${helper.platform ? ` · ${helper.platform}` : ''}${helper.ytdlp ? ' · yt-dlp ready' : ''})`
+            : helper?.permission
+              ? 'Permission granted — helper not detected'
+              : 'Not connected'}
+        </span>
+        <button type="button" className="ds-btn is-outline" onClick={connect}>
+          {helper?.permission ? 'Check connection' : 'Connect helper'}
+        </button>
+      </div>
+      {helper?.connected && !helper.ytdlp && (
+        <div className="notice">
+          <p className="small muted">
+            For YouTube downloads, install <code>yt-dlp</code> and <code>ffmpeg</code> (e.g.{' '}
+            <code>brew install yt-dlp ffmpeg</code>), then click Check connection.
+          </p>
+        </div>
+      )}
+      {!helper?.connected && (
+        <div className="notice">
+          <p className="small muted">
+            To install the helper, run this command from the Flux project folder, then click Check
+            connection:
+          </p>
+          <div className="folder-row">
+            <code className="small">{installCmd}</code>
+            <div className="onboarding-actions">
+              {isWin && (
+                <button
+                  type="button"
+                  className="ds-btn is-outline is-small"
+                  onClick={downloadInstaller}
+                >
+                  Download installer
+                </button>
+              )}
+              <button
+                type="button"
+                className="ds-btn is-outline is-small"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(installCmd).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                  });
+                }}
+              >
+                {copied ? 'Copied' : 'Copy command'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Settings({
   manager,
   snapshot,
@@ -120,6 +229,7 @@ export function Settings({
         'settings-transfers': 'downloads',
         'settings-schedule': 'schedule',
         'settings-saving': 'saving',
+        'settings-helper': 'saving',
         'settings-browser': 'browser',
         'settings-appearance': 'general',
         'settings-storage': 'general',
@@ -148,6 +258,7 @@ export function Settings({
       retentionDays: Number(data.get('retentionDays')),
       keepStagedCopy: data.has('keepStagedCopy'),
       interception: data.has('interception'),
+      videoBar: data.has('videoBar'),
       askQueue: data.has('askQueue'),
       confirmCapture: data.has('confirmCapture'),
       notifications: data.has('notifications'),
@@ -662,6 +773,21 @@ export function Settings({
               subfolder such as Downloads/Flux; the folder dialog has a New Folder button.
             </p>
           </section>
+          <section className="settings-section" id="settings-helper">
+            <div>
+              <h3>
+                <span className="section-icon">
+                  <FolderOpen size={16} />
+                </span>
+                Companion helper <span className="optional">optional</span>
+              </h3>
+              <p>
+                Flux works completely inside Chrome without extra software. Install the optional
+                local helper only if you want OS-level folder tools outside browser restrictions.
+              </p>
+            </div>
+            <HelperStatus run={run} />
+          </section>
         </div>
         <div
           className="settings-panel"
@@ -705,6 +831,16 @@ export function Settings({
                   type="checkbox"
                   defaultChecked={settings.confirmCapture}
                 />
+              </label>
+              <label className="switch-row">
+                <span>
+                  <strong>Show download button on web videos</strong>
+                  <small>
+                    Displays a floating Download video button over video players when Flux has
+                    access to the page.
+                  </small>
+                </span>
+                <input name="videoBar" type="checkbox" defaultChecked={settings.videoBar} />
               </label>
               <label className="switch-row">
                 <span>

@@ -367,7 +367,10 @@ class Manager implements ManagerAPI {
   }
   private applyBrowserUpdate(job?: DownloadJob, removed?: string) {
     if (removed) this.publish({ jobs: this.snapshot.jobs.filter((item) => item.id !== removed) });
-    if (job?.engine === 'browser' && job.browser && Number.isSafeInteger(job.browser.id)) {
+    if (
+      (job?.engine === 'browser' && job.browser && Number.isSafeInteger(job.browser.id)) ||
+      (job?.helperJob && typeof job.id === 'string')
+    ) {
       const current = this.snapshot.jobs.some((item) => item.id === job.id);
       this.publish({
         jobs: current
@@ -868,13 +871,42 @@ class Manager implements ManagerAPI {
       this.applyBrowserUpdate(reply?.job, reply?.removed);
       return;
     }
+    if (job.helperJob) {
+      if (action === 'pause')
+        throw new Error('YouTube helper downloads cannot be paused; cancel instead.');
+      if ((action === 'cancel' || action === 'remove') && isExtension) {
+        await chrome.runtime
+          .sendMessage({ type: 'native-helper-yt-cancel', id })
+          .catch(() => undefined);
+      }
+    }
     if (action === 'show') {
-      if (!isExtension || job.savedDownloadId == null)
-        throw new Error('This file was not saved through the Downloads folder.');
-      const item = (await chrome.downloads.search({ id: job.savedDownloadId }))[0];
-      if (!item || item.state !== 'complete' || item.exists === false)
-        throw new Error('The saved file was moved or deleted. Use Save file to export it again.');
-      chrome.downloads.show(item.id);
+      if (!isExtension) throw new Error('Show in folder requires the Chrome extension.');
+      if (job.savedDownloadId != null) {
+        const item = (await chrome.downloads.search({ id: job.savedDownloadId }))[0];
+        if (!item || item.state !== 'complete' || item.exists === false)
+          throw new Error('The saved file was moved or deleted. Use Save file to export it again.');
+        chrome.downloads.show(item.id);
+        return;
+      }
+      const settings = this.snapshot.settings;
+      const subfolder =
+        job.saveSubfolder ||
+        (settings.saveByCategory ? settings.categoryFolders[job.category] : '');
+      const reply = (await chrome.runtime
+        .sendMessage({
+          type: 'native-helper-reveal',
+          path: job.helperPath ?? undefined,
+          folderName: this.directory?.name,
+          subfolder,
+          filename: job.filename,
+        })
+        .catch(() => null)) as { ok?: boolean; error?: string } | null;
+      if (!reply?.ok)
+        throw new Error(
+          reply?.error ||
+            'Connect the Companion Helper in Settings → Saving to reveal files in Finder/Explorer.',
+        );
       return;
     }
     if (action === 'finish-recording') {

@@ -10,7 +10,12 @@ import { PAGE_CHUNK_BYTES, PAGE_FILE_LIMIT } from '../application/page-transfer'
   const send = async (message: object) => chrome.runtime.sendMessage(message);
   const blobChunk = PAGE_CHUNK_BYTES;
   let disposed = false;
-  let config: { enabled: boolean; excludedHosts: string[]; extensions: string[] } | null = null;
+  let config: {
+    enabled: boolean;
+    videoBar?: boolean;
+    excludedHosts: string[];
+    extensions: string[];
+  } | null = null;
   const reload = async () => {
     try {
       const reply = await send({ type: 'offer-settings' });
@@ -157,11 +162,176 @@ import { PAGE_CHUNK_BYTES, PAGE_FILE_LIMIT } from '../application/page-transfer'
       .catch(useBrowser);
   };
   document.addEventListener('click', click, true);
+
+  // Floating IDM-style video download pill over large <video> players.
+  let videoBarDismissed = false;
+  let videoHost: HTMLDivElement | null = null;
+  let activeVideo: HTMLVideoElement | null = null;
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+  let hoverPill = false;
+
+  const findVideoUrl = (video: HTMLVideoElement): string | null => {
+    if (
+      /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(location.hostname) &&
+      (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts/'))
+    )
+      return location.href;
+    const direct = [video.currentSrc, video.src]
+      .concat(Array.from(video.querySelectorAll('source')).map((s) => s.src))
+      .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u));
+    if (direct) return direct;
+    try {
+      const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const name = entries[i]?.name;
+        if (
+          typeof name === 'string' &&
+          /^https?:\/\//i.test(name) &&
+          /\.(m3u8|mpd|mp4|webm|mkv)(?:$|[?#])/i.test(name)
+        )
+          return name;
+      }
+    } catch {
+      /* performance entries unavailable */
+    }
+    return null;
+  };
+
+  const removeVideoBar = () => {
+    clearTimeout(hideTimer);
+    videoHost?.remove();
+    videoHost = null;
+    activeVideo = null;
+  };
+
+  const positionVideoBar = (video: HTMLVideoElement) => {
+    if (!videoHost) return;
+    const rect = video.getBoundingClientRect();
+    if (rect.width < 200 || rect.height < 120 || rect.bottom < 0 || rect.top > innerHeight) {
+      removeVideoBar();
+      return;
+    }
+    videoHost.style.top = `${Math.max(8, Math.round(rect.top + 10))}px`;
+    videoHost.style.right = `${Math.max(8, Math.round(innerWidth - rect.right + 10))}px`;
+  };
+
+  const showVideoBar = async (video: HTMLVideoElement) => {
+    if (disposed || videoBarDismissed || !config?.videoBar) return;
+    if (excludedHost(location.hostname, config.excludedHosts)) return;
+    let url = findVideoUrl(video);
+    if (!url) {
+      const reply = (await send({ type: 'tab-media-urls' }).catch(() => null)) as {
+        urls?: string[];
+      } | null;
+      const list = reply?.urls;
+      if (Array.isArray(list) && list.length) url = list[list.length - 1] ?? null;
+    }
+    if (!url || disposed || videoBarDismissed) return;
+    clearTimeout(hideTimer);
+    if (activeVideo === video && videoHost) {
+      positionVideoBar(video);
+      return;
+    }
+    removeVideoBar();
+    activeVideo = video;
+    const host = document.createElement('div');
+    host.style.cssText =
+      'all:initial;direction:ltr;position:fixed;z-index:2147483646;pointer-events:auto;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'display:inline-flex;align-items:center;gap:4px;padding:4px 6px 4px 10px;' +
+      'border:1px solid #263742;border-radius:8px;background:rgba(17,28,37,0.94);' +
+      "color:#eef5fc;box-shadow:0 8px 24px rgba(0,0,0,0.32);font:500 12px/16px system-ui,-apple-system,'Segoe UI',sans-serif;";
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.textContent = 'Download video';
+    dlBtn.style.cssText =
+      'display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;' +
+      'color:#00cfb0;font:inherit;cursor:pointer;padding:2px 4px;';
+    dlBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const current = findVideoUrl(video) ?? url;
+      void send({ type: 'open-video-download', url: current }).catch(() => undefined);
+    });
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Hide video download button');
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText =
+      'border:0;background:transparent;color:#a1b6c8;font:600 14px/16px system-ui,sans-serif;' +
+      'cursor:pointer;padding:2px 6px;border-radius:4px;';
+    closeBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      videoBarDismissed = true;
+      removeVideoBar();
+    });
+    wrap.append(dlBtn, closeBtn);
+    root.appendChild(wrap);
+    host.addEventListener('mouseenter', () => {
+      hoverPill = true;
+      clearTimeout(hideTimer);
+    });
+    host.addEventListener('mouseleave', () => {
+      hoverPill = false;
+      hideTimer = setTimeout(() => {
+        if (!hoverPill) removeVideoBar();
+      }, 1500);
+    });
+    document.documentElement.appendChild(host);
+    videoHost = host;
+    positionVideoBar(video);
+  };
+
+  let moveScheduled = false;
+  const onPointerMove = (event: MouseEvent) => {
+    if (moveScheduled || disposed || videoBarDismissed || !config?.videoBar) return;
+    moveScheduled = true;
+    requestAnimationFrame(() => {
+      moveScheduled = false;
+      const videos = document.querySelectorAll('video');
+      let hit: HTMLVideoElement | null = null;
+      for (const video of videos) {
+        const rect = video.getBoundingClientRect();
+        if (
+          rect.width >= 200 &&
+          rect.height >= 120 &&
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom
+        ) {
+          hit = video;
+          break;
+        }
+      }
+      if (hit) void showVideoBar(hit);
+      else if (videoHost && !hoverPill) {
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          if (!hoverPill) removeVideoBar();
+        }, 1200);
+      }
+    });
+  };
+  const onScrollOrResize = () => {
+    if (activeVideo && videoHost) positionVideoBar(activeVideo);
+  };
+  document.addEventListener('mousemove', onPointerMove, { passive: true });
+  window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
+  window.addEventListener('resize', onScrollOrResize, { passive: true });
+
   scope.__fluxCaptureInstalled = {
     dispose() {
       disposed = true;
       config = null;
+      removeVideoBar();
       document.removeEventListener('click', click, true);
+      document.removeEventListener('mousemove', onPointerMove);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
       try {
         chrome.runtime.onMessage.removeListener(messageListener);
       } catch {

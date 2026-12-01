@@ -276,7 +276,37 @@ const onRequestSeen = (details: chrome.webRequest.OnBeforeRequestDetails) => {
   }
   return undefined;
 };
+const tabMediaUrls = new Map<number, string[]>();
+function recordTabMedia(tabId: number, url: string, contentType: string) {
+  if (tabId < 0) return;
+  const ct = contentType.toLowerCase();
+  const isManifest =
+    ct.includes('mpegurl') || ct.includes('dash+xml') || /\.(m3u8|mpd)(?:$|[?#])/i.test(url);
+  const isVideoFile =
+    (ct.startsWith('video/') && !ct.includes('mp2t')) || /\.(mp4|webm|mkv)(?:$|[?#])/i.test(url);
+  if (!isManifest && !isVideoFile) return;
+  const list = tabMediaUrls.get(tabId) ?? [];
+  const next = list.filter((item) => item !== url);
+  next.push(url);
+  if (next.length > 8) next.shift();
+  tabMediaUrls.set(tabId, next);
+  while (tabMediaUrls.size > 32) tabMediaUrls.delete(tabMediaUrls.keys().next().value!);
+}
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabMediaUrls.delete(tabId);
+});
 const onHeadersSeen = (details: chrome.webRequest.OnHeadersReceivedDetails) => {
+  if (details.statusCode >= 200 && details.statusCode < 300 && details.tabId >= 0) {
+    const ct =
+      details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
+    try {
+      validateUrl(details.url);
+      recordTabMedia(details.tabId, details.url, ct);
+    } catch {
+      /* ignore non-public urls */
+    }
+    return undefined;
+  }
   if (details.statusCode < 300 || details.statusCode >= 400) return undefined;
   const location = details.responseHeaders?.find(
     (header) => header.name.toLowerCase() === 'location',
@@ -417,12 +447,18 @@ chrome.tabs.onRemoved.addListener(() => {
     if (unfinished) await startOffscreenEngine(true);
   })().catch((error) => console.warn('[flux:engine]', safeError(error)));
 });
+async function openToolbarPopup() {
+  const window = await chrome.windows
+    .getLastFocused({ windowTypes: ['normal'] })
+    .catch(() => undefined);
+  return chrome.action.openPopup(window?.id !== undefined ? { windowId: window.id } : undefined);
+}
 /** Shows the toolbar popup so the user sees the transfer start instead of switching tabs. */
 async function announce(count: number) {
   await chrome.storage.session
     .set({ popupNotice: { count, at: Date.now() } })
     .catch(() => undefined);
-  await chrome.action.openPopup().catch(() => undefined);
+  await openToolbarPopup().catch(() => undefined);
 }
 /**
  * The same file was asked for again. Hold the new request and open the Add window so the user
@@ -448,7 +484,7 @@ async function holdDuplicate(existing: DownloadJob, url: string) {
       choice.at = Date.now();
     });
   }
-  await chrome.action.openPopup().catch(() => undefined);
+  await openToolbarPopup().catch(() => undefined);
 }
 interface QueueChoice {
   items: { id: string; filename: string; url?: string; duplicateOf?: string }[];
@@ -548,7 +584,7 @@ async function routeCaptured(jobs: DownloadJob[], count = jobs.length) {
       choice.at = Date.now();
     });
     // If the popup cannot open (no focused window), the badge count still asks for a click.
-    await chrome.action.openPopup().catch(() => undefined);
+    await openToolbarPopup().catch(() => undefined);
     return;
   }
   await releaseJobs(
@@ -982,7 +1018,6 @@ async function showNoticeOnPage(notice: DownloadNotice, theme: Settings['theme']
   return true;
 }
 async function announceDownload(notice: DownloadNotice) {
-  await chrome.storage.session.set({ downloadNotice: notice });
   const settings = await repository.getSettings();
   if (
     settings.notifications &&
@@ -990,9 +1025,9 @@ async function announceDownload(notice: DownloadNotice) {
   ) {
     watchNotificationClicks();
     await chrome.notifications
-      ?.create(`flux-${notice.kind}-${notice.id ?? notice.at}`, {
+      ?.create(`flux-${notice.kind}-${notice.id ?? 'item'}-${notice.at}`, {
         type: 'basic',
-        iconUrl: 'icon128.png',
+        iconUrl: chrome.runtime.getURL('icon128.png'),
         title: noticeTitle[notice.kind],
         message: `${notice.filename}
 ${noticeDetail(notice)}`,
@@ -1000,14 +1035,21 @@ ${noticeDetail(notice)}`,
       .catch((error) => console.warn('[flux:notice] system notification failed', safeError(error)));
   }
   // On the page the user is looking at, when Flux may run there; otherwise in the toolbar popup.
-  if (await showNoticeOnPage(notice, settings.theme).catch(() => false)) return;
-  // Prefer the last normal browser window; DevTools or app windows have no toolbar.
-  const window = await chrome.windows
-    .getLastFocused({ windowTypes: ['normal'] })
-    .catch(() => undefined);
-  await chrome.action
-    .openPopup(window?.id !== undefined ? { windowId: window.id } : undefined)
-    .catch((error) => console.warn('[flux:notice] could not open the popup', safeError(error)));
+  if (await showNoticeOnPage(notice, settings.theme).catch(() => false)) {
+    await chrome.storage.session.remove('downloadNotice').catch(() => undefined);
+    return;
+  }
+  const [activeTab] = await chrome.tabs
+    .query({ active: true, lastFocusedWindow: true })
+    .catch(() => []);
+  if (activeTab?.url?.startsWith(managerUrl())) {
+    await chrome.storage.session.remove('downloadNotice').catch(() => undefined);
+    return;
+  }
+  await chrome.storage.session.set({ downloadNotice: notice });
+  await openToolbarPopup().catch((error) =>
+    console.warn('[flux:notice] could not open the popup', safeError(error)),
+  );
 }
 /**
  * Clicking a system notification opens the manager. `chrome.notifications` does not exist until
@@ -1025,6 +1067,7 @@ function watchNotificationClicks() {
   });
 }
 watchNotificationClicks();
+const activeHelperPorts = new Map<string, chrome.runtime.Port>();
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id || !message || typeof message !== 'object') return;
   const fromEngine =
@@ -1070,6 +1113,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     (message.action === 'open' ||
       (message.action === 'retry' && typeof message.id === 'string' && message.id.length <= 80))
   ) {
+    void chrome.storage.session.remove('downloadNotice').catch(() => undefined);
     // Only the toast we put on a page sends this; a retry goes to the engine like any other.
     void (
       message.action === 'open'
@@ -1235,10 +1279,35 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     void repository.getSettings().then((s) =>
       respond({
         enabled: s.interception,
+        videoBar: s.videoBar,
         excludedHosts: s.excludedHosts,
         extensions: s.fileExtensions,
       }),
     );
+    return true;
+  }
+  if (message.type === 'tab-media-urls' && sender.tab?.id !== undefined) {
+    respond({ urls: tabMediaUrls.get(sender.tab.id) ?? [] });
+    return;
+  }
+  if (
+    message.type === 'open-video-download' &&
+    sender.tab &&
+    typeof message.url === 'string' &&
+    message.url.length <= 4096
+  ) {
+    try {
+      const parsed = validateUrl(message.url);
+      const path = parsed.pathname.toLowerCase();
+      const media = path.endsWith('.m3u8') ? 'hls' : path.endsWith('.mpd') ? 'dash' : '';
+      const hash = `#add=${encodeURIComponent(parsed.href)}${media ? `&media=${media}` : ''}`;
+      void openManager(hash).then(
+        () => respond({ ok: true }),
+        (error) => respond({ ok: false, error: safeError(error) }),
+      );
+    } catch (error) {
+      respond({ ok: false, error: safeError(error) });
+    }
     return true;
   }
   if (!trustedSender(sender)) return;
@@ -1403,6 +1472,222 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         }),
     );
     return true;
+  }
+  if (message.type === 'native-helper-status') {
+    void (async () => {
+      const permission = await chrome.permissions
+        .contains({ permissions: ['nativeMessaging'] })
+        .catch(() => false);
+      if (!permission || !chrome.runtime.sendNativeMessage) {
+        return { permission, connected: false, extensionId: chrome.runtime.id };
+      }
+      try {
+        const reply = (await chrome.runtime.sendNativeMessage('com.flux.downloader', {
+          type: 'ping',
+        })) as { ok?: boolean; version?: string; platform?: string; ytdlp?: boolean } | undefined;
+        return {
+          permission: true,
+          connected: !!reply?.ok,
+          version: reply?.version,
+          platform: reply?.platform,
+          ytdlp: !!reply?.ytdlp,
+          extensionId: chrome.runtime.id,
+        };
+      } catch (error) {
+        return {
+          permission: true,
+          connected: false,
+          error: safeError(error),
+          extensionId: chrome.runtime.id,
+        };
+      }
+    })().then(
+      (result) => respond(result),
+      (error) => respond({ permission: false, connected: false, error: safeError(error) }),
+    );
+    return true;
+  }
+  if (message.type === 'native-helper-pick-folder') {
+    void (async () => {
+      const permission = await chrome.permissions
+        .contains({ permissions: ['nativeMessaging'] })
+        .catch(() => false);
+      if (!permission || !chrome.runtime.sendNativeMessage)
+        return { ok: false, error: 'Native messaging permission is not granted.' };
+      return await chrome.runtime.sendNativeMessage('com.flux.downloader', {
+        type: 'pick-folder',
+      });
+    })().then(
+      (result) => respond(result),
+      (error) => respond({ ok: false, error: safeError(error) }),
+    );
+    return true;
+  }
+  if (message.type === 'native-helper-reveal') {
+    void (async () => {
+      const permission = await chrome.permissions
+        .contains({ permissions: ['nativeMessaging'] })
+        .catch(() => false);
+      if (!permission || !chrome.runtime.sendNativeMessage)
+        return {
+          ok: false,
+          error: 'Connect the Companion Helper in Settings → Saving to reveal saved files.',
+        };
+      return await chrome.runtime.sendNativeMessage('com.flux.downloader', {
+        type: 'reveal-file',
+        path: typeof message.path === 'string' ? message.path : undefined,
+        folderName: typeof message.folderName === 'string' ? message.folderName : undefined,
+        subfolder: typeof message.subfolder === 'string' ? message.subfolder : undefined,
+        filename: typeof message.filename === 'string' ? message.filename : undefined,
+      });
+    })().then(
+      (result) => respond(result),
+      (error) => respond({ ok: false, error: safeError(error) }),
+    );
+    return true;
+  }
+  if (message.type === 'native-helper-yt-download' && typeof message.url === 'string') {
+    void (async () => {
+      const parsed = validateUrl(message.url);
+      const permission = await chrome.permissions
+        .contains({ permissions: ['nativeMessaging'] })
+        .catch(() => false);
+      if (!permission || !chrome.runtime.connectNative)
+        return {
+          ok: false,
+          error: 'Connect the Companion Helper in Settings → Saving to download YouTube videos.',
+        };
+      const settings = await repository.getSettings();
+      const quality = typeof message.quality === 'string' ? message.quality : 'best';
+      const subfolder = typeof message.subfolder === 'string' ? message.subfolder : undefined;
+      const folderName = typeof message.folderName === 'string' ? message.folderName : undefined;
+      const job = createJob(
+        {
+          url: parsed.href,
+          filename: quality === 'audio' ? 'YouTube audio.m4a' : 'YouTube video.mp4',
+          category: quality === 'audio' ? 'Audio' : 'Videos',
+          saveSubfolder: subfolder,
+        },
+        settings,
+      );
+      job.engine = 'flux';
+      job.helperJob = true;
+      job.state = 'DOWNLOADING';
+      await repository.putJob(job);
+      await notifyNative(job);
+
+      const port = chrome.runtime.connectNative('com.flux.downloader');
+      activeHelperPorts.set(job.id, port);
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        activeHelperPorts.delete(job.id);
+        try {
+          port.disconnect();
+        } catch {
+          /* ignore */
+        }
+      };
+      port.onMessage.addListener((msg: Record<string, unknown>) => {
+        void (async () => {
+          if (!msg || msg.id !== job.id) return;
+          const current = await repository.getJob(job.id);
+          if (!current || current.state === 'CANCELED') {
+            finish();
+            return;
+          }
+          if (msg.type === 'yt-progress') {
+            current.state = 'DOWNLOADING';
+            current.downloaded =
+              typeof msg.downloaded === 'number' ? msg.downloaded : current.downloaded;
+            current.total = typeof msg.total === 'number' ? msg.total : current.total;
+            current.speed = typeof msg.speed === 'number' ? msg.speed : 0;
+            current.updatedAt = Date.now();
+            await repository.putJob(current);
+            await notifyNative(current);
+          } else if (msg.type === 'yt-done') {
+            current.state = 'COMPLETED';
+            current.exported = true;
+            current.exportedAt = Date.now();
+            current.speed = 0;
+            if (typeof msg.filename === 'string' && msg.filename) current.filename = msg.filename;
+            if (typeof msg.filepath === 'string' && msg.filepath) current.helperPath = msg.filepath;
+            if (current.total) current.downloaded = current.total;
+            current.updatedAt = Date.now();
+            await repository.putJob(current);
+            await notifyNative(current);
+            await announceDownload({
+              kind: 'saved',
+              id: current.id,
+              filename: current.filename,
+              folder: typeof msg.folder === 'string' ? msg.folder : undefined,
+              at: Date.now(),
+            });
+            finish();
+          } else if (msg.type === 'yt-error' || msg.ok === false) {
+            const err = typeof msg.error === 'string' ? msg.error : 'YouTube download failed.';
+            current.state = 'FAILED';
+            current.speed = 0;
+            current.error = err;
+            current.updatedAt = Date.now();
+            await repository.putJob(current);
+            await notifyNative(current);
+            await announceDownload({
+              kind: 'failed',
+              id: current.id,
+              filename: current.filename,
+              error: err,
+              at: Date.now(),
+            });
+            finish();
+          }
+        })();
+      });
+      port.onDisconnect.addListener(() => {
+        if (settled) return;
+        const runtimeErr = chrome.runtime.lastError?.message;
+        void (async () => {
+          const current = await repository.getJob(job.id);
+          if (current && current.state === 'DOWNLOADING') {
+            current.state = 'FAILED';
+            current.speed = 0;
+            current.error = runtimeErr || 'Companion Helper disconnected during download.';
+            current.updatedAt = Date.now();
+            await repository.putJob(current);
+            await notifyNative(current);
+          }
+          finish();
+        })();
+      });
+      port.postMessage({
+        type: 'yt-download',
+        id: job.id,
+        url: parsed.href,
+        folderName,
+        subfolder,
+        quality,
+      });
+      return { ok: true, id: job.id };
+    })().then(
+      (result) => respond(result),
+      (error) => respond({ ok: false, error: safeError(error) }),
+    );
+    return true;
+  }
+  if (message.type === 'native-helper-yt-cancel' && typeof message.id === 'string') {
+    const port = activeHelperPorts.get(message.id);
+    if (port) {
+      activeHelperPorts.delete(message.id);
+      try {
+        port.postMessage({ type: 'yt-cancel', id: message.id });
+        port.disconnect();
+      } catch {
+        /* ignore */
+      }
+    }
+    respond({ ok: true });
+    return;
   }
   if (message.type === 'open-manager') {
     void openManager(

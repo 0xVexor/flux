@@ -32,7 +32,8 @@ if (
 )
   fail('Unexpected packaged permission.');
 if (
-  JSON.stringify([...(manifest.optional_permissions ?? [])].sort()) !== '["notifications"]' ||
+  JSON.stringify([...(manifest.optional_permissions ?? [])].sort()) !==
+    '["nativeMessaging","notifications"]' ||
   JSON.stringify([...(manifest.optional_host_permissions ?? [])].sort()) !==
     '["http://*/*","https://*/*"]' ||
   manifest.minimum_chrome_version !== '120'

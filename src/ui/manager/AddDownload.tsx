@@ -148,6 +148,7 @@ export function AddDownload({
   const [kind, setKind] = useState<'file' | 'hls' | 'dash'>(initialMedia ?? 'file');
   const [dashReview, setDashReview] = useState<DashReview | null>(null);
   const [dashSelection, setDashSelection] = useState<DashSelection | undefined>();
+  const [ytQuality, setYtQuality] = useState('best');
   const [review, setReview] = useState<HlsReview | null>(null);
   const [variant, setVariant] = useState('');
   const [audioChoice, setAudioChoice] = useState('');
@@ -155,6 +156,7 @@ export function AddDownload({
   const [grant, setGrant] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(initialMedia ? 'advanced' : 'general');
   const [url, setUrl] = useState(initialUrl);
+  const isYouTube = /(^|\.)(youtube\.com|youtu\.be)\//i.test(url);
   const [category, setCategory] = useState('');
   const [startNow, setStartNow] = useState(true);
   const [scheduled, setScheduled] = useState(false);
@@ -268,6 +270,36 @@ export function AddDownload({
     setError('');
     try {
       const link = String(form.get('url')).trim();
+      const isYouTube = (() => {
+        try {
+          const host = new URL(link).hostname;
+          return /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(host);
+        } catch {
+          return false;
+        }
+      })();
+      if (isYouTube && globalThis.chrome?.runtime?.id) {
+        const defaultCatFolder =
+          ytQuality === 'audio'
+            ? snapshot.settings.categoryFolders.Audio
+            : snapshot.settings.categoryFolders.Videos;
+        const reply = (await chrome.runtime.sendMessage({
+          type: 'native-helper-yt-download',
+          url: link,
+          quality: ytQuality,
+          folderName: snapshot.destination?.name,
+          subfolder:
+            folderValue(folderChoice, newFolder) ||
+            (snapshot.settings.saveByCategory ? defaultCatFolder : ''),
+        })) as { ok?: boolean; error?: string } | undefined;
+        if (!reply?.ok)
+          throw new Error(
+            reply?.error ||
+              'Connect the Companion Helper in Settings → Saving to download YouTube videos.',
+          );
+        onClose();
+        return;
+      }
       if (!embedded && !duplicateAcknowledged.current) {
         // Like a download manager, ask before starting the same file twice.
         const typedName = String(form.get('filename')).trim().toLowerCase();
@@ -479,6 +511,27 @@ export function AddDownload({
                 </button>
               </div>
             )}
+            {/(^|\.)(youtube\.com|youtu\.be)\//i.test(url) && (
+              <div className="form-stack">
+                <label>
+                  Video quality
+                  <Select
+                    value={ytQuality}
+                    onChange={(event) => setYtQuality(event.target.value)}
+                    aria-label="Video quality"
+                  >
+                    <option value="best">Best available (Auto)</option>
+                    <option value="2160">4K (2160p)</option>
+                    <option value="1440">1440p (QHD)</option>
+                    <option value="1080">1080p (Full HD)</option>
+                    <option value="720">720p (HD)</option>
+                    <option value="480">480p (SD)</option>
+                    <option value="360">360p</option>
+                    <option value="audio">Audio only (M4A)</option>
+                  </Select>
+                </label>
+              </div>
+            )}
           </div>
         )}
         <p id="download-url-help" className="sr-only">
@@ -494,556 +547,576 @@ export function AddDownload({
             {essentials}
           </div>
         )}
-        <Wrap>
-          <div className="tabs" role="tablist" aria-label="Download options">
-            {tabs.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                id={`add-tab-${id}`}
-                aria-controls={`add-panel-${id}`}
-                tabIndex={tab === id ? 0 : -1}
-                className={tab === id ? 'selected' : ''}
-                onKeyDown={(event) => {
-                  const current = tabs.findIndex((item) => item.id === id);
-                  const index =
-                    event.key === 'ArrowRight'
-                      ? (current + 1) % tabs.length
-                      : event.key === 'ArrowLeft'
-                        ? (current + tabs.length - 1) % tabs.length
-                        : event.key === 'Home'
-                          ? 0
-                          : event.key === 'End'
-                            ? tabs.length - 1
-                            : -1;
-                  if (index < 0) return;
-                  event.preventDefault();
-                  const next = tabs[index];
-                  if (!next) return;
-                  setTab(next.id);
-                  document.getElementById(`add-tab-${next.id}`)?.focus();
-                }}
-                onClick={() => setTab(id)}
-              >
-                <Icon size={16} />
-                {label}
-              </button>
-            ))}
-          </div>
-          <div
-            id="add-panel-general"
-            role="tabpanel"
-            aria-labelledby="add-tab-general"
-            data-panel="general"
-            hidden={tab !== 'general'}
-            className="panel"
-          >
-            {!embedded && essentials}
-            <div className="row">
-              <label htmlFor="add-category">Category</label>
-              <Select
-                icon={<LayoutGrid size={16} />}
-                id="add-category"
-                name="category"
-                value={category}
-                onChange={(event) => setCategory(event.target.value)}
-              >
-                <option value="">Auto-detect</option>
-                {categories.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </Select>
+        {!isYouTube && (
+          <Wrap>
+            <div className="tabs" role="tablist" aria-label="Download options">
+              {tabs.map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === id}
+                  id={`add-tab-${id}`}
+                  aria-controls={`add-panel-${id}`}
+                  tabIndex={tab === id ? 0 : -1}
+                  className={tab === id ? 'selected' : ''}
+                  onKeyDown={(event) => {
+                    const current = tabs.findIndex((item) => item.id === id);
+                    const index =
+                      event.key === 'ArrowRight'
+                        ? (current + 1) % tabs.length
+                        : event.key === 'ArrowLeft'
+                          ? (current + tabs.length - 1) % tabs.length
+                          : event.key === 'Home'
+                            ? 0
+                            : event.key === 'End'
+                              ? tabs.length - 1
+                              : -1;
+                    if (index < 0) return;
+                    event.preventDefault();
+                    const next = tabs[index];
+                    if (!next) return;
+                    setTab(next.id);
+                    document.getElementById(`add-tab-${next.id}`)?.focus();
+                  }}
+                  onClick={() => setTab(id)}
+                >
+                  <Icon size={16} />
+                  {label}
+                </button>
+              ))}
             </div>
-            <div className="checks">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={startNow}
-                  onChange={(event) => setStartNow(event.target.checked)}
-                />
-                Start download immediately
-              </label>
-              <div className="check-line">
+            <div
+              id="add-panel-general"
+              role="tabpanel"
+              aria-labelledby="add-tab-general"
+              data-panel="general"
+              hidden={tab !== 'general'}
+              className="panel"
+            >
+              {!embedded && essentials}
+              <div className="row">
+                <label htmlFor="add-category">Category</label>
+                <Select
+                  icon={<LayoutGrid size={16} />}
+                  id="add-category"
+                  name="category"
+                  value={category}
+                  onChange={(event) => setCategory(event.target.value)}
+                >
+                  <option value="">Auto-detect</option>
+                  {categories.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="checks">
                 <label className="check">
                   <input
                     type="checkbox"
-                    checked={split}
-                    onChange={(event) => setSplit(event.target.checked)}
+                    checked={startNow}
+                    onChange={(event) => setStartNow(event.target.checked)}
                   />
-                  Split into multiple connections
+                  Start download immediately
                 </label>
+                <div className="check-line">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={split}
+                      onChange={(event) => setSplit(event.target.checked)}
+                    />
+                    Split into multiple connections
+                  </label>
+                  <Select
+                    size="sm"
+                    aria-label="Connections"
+                    value={connections}
+                    disabled={!split}
+                    onChange={(event) => setConnections(Number(event.target.value))}
+                  >
+                    {[2, 4, 8, 16].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={scheduled}
+                    onChange={(event) => {
+                      setScheduled(event.target.checked);
+                      if (event.target.checked) setTab('schedule');
+                    }}
+                  />
+                  Schedule download
+                </label>
+              </div>
+            </div>
+            <div
+              id="add-panel-advanced"
+              role="tabpanel"
+              aria-labelledby="add-tab-advanced"
+              data-panel="advanced"
+              hidden={tab !== 'advanced'}
+              className="panel"
+            >
+              <div className="row" hidden={!!embedded}>
+                <label htmlFor="add-kind">Download type</label>
                 <Select
-                  size="sm"
-                  aria-label="Connections"
-                  value={connections}
-                  disabled={!split}
-                  onChange={(event) => setConnections(Number(event.target.value))}
+                  id="add-kind"
+                  value={kind}
+                  onChange={(event) => {
+                    inspection.current?.abort();
+                    setBusy(false);
+                    setKind(event.target.value as 'file' | 'hls' | 'dash');
+                    setReview(null);
+                    setDashReview(null);
+                    setDashSelection(undefined);
+                    setGrant(null);
+                  }}
                 >
-                  {[2, 4, 8, 16].map((n) => (
+                  <option value="file">Direct file</option>
+                  <option value="hls">HLS video / live recording</option>
+                  <option value="dash">DASH video / live recording</option>
+                </Select>
+              </div>
+              {kind === 'hls' && (
+                <div className="form-stack">
+                  <p className="small muted">
+                    Review H.264/AAC HLS and choose a quality. Separate MP4 audio can be combined
+                    for completed media. A live rendition with audio included can be recorded for a
+                    chosen duration or finished manually. MP4 and continuous MPEG-TS parts produce
+                    MP4; the first TS part needs a keyframe. Clear or ordinary AES-128 is supported.
+                    TS parts are limited to 16 MiB. Completed streams support separate audio and
+                    compatible discontinuities; a new TS period needs a keyframe.
+                  </p>
+                  <button
+                    type="button"
+                    className="ds-btn is-outline"
+                    disabled={busy}
+                    onClick={() => void preview()}
+                  >
+                    Review HLS playlist
+                  </button>
+                  {grant && (
+                    <button
+                      type="button"
+                      className="ds-btn is-outline"
+                      disabled={busy}
+                      onClick={() =>
+                        void preview(
+                          review?.kind === 'master' ? variant : undefined,
+                          grant,
+                          audioChoice || undefined,
+                        )
+                      }
+                    >
+                      Allow stream website
+                    </button>
+                  )}
+                  {review?.kind === 'master' && (
+                    <>
+                      <label>
+                        Video quality
+                        <Select
+                          value={variant}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setVariant(value);
+                            const group = review.variants.find(
+                              (item) => item.url === value,
+                            )?.audioGroup;
+                            const choices = review.audio.filter((item) => item.group === group),
+                              selected = choices.find((item) => item.default) ?? choices[0];
+                            setAudioChoice(selected?.url ?? '');
+                            setAudioLabel(selected ? audioName(selected) : '');
+                          }}
+                        >
+                          {review.variants.map((item) => (
+                            <option key={item.url} value={item.url}>
+                              {item.resolution ?? 'Rendition'} · {Math.round(item.bandwidth / 1000)}{' '}
+                              kb/s
+                              {item.externalAudio ? ' · choose audio' : ''}
+                            </option>
+                          ))}
+                        </Select>
+                      </label>
+                      {review.audio.some(
+                        (item) =>
+                          item.group ===
+                          review.variants.find((variantOption) => variantOption.url === variant)
+                            ?.audioGroup,
+                      ) && (
+                        <label>
+                          Audio / language
+                          <Select
+                            value={audioChoice}
+                            onChange={(event) => {
+                              setAudioChoice(event.target.value);
+                              const choice = review.audio.find(
+                                (item) => item.url === event.target.value,
+                              );
+                              setAudioLabel(choice ? audioName(choice) : '');
+                            }}
+                          >
+                            {review.audio
+                              .filter(
+                                (item) =>
+                                  item.group ===
+                                  review.variants.find((option) => option.url === variant)
+                                    ?.audioGroup,
+                              )
+                              .map((item) => (
+                                <option key={item.name} value={item.url ?? ''}>
+                                  {audioName(item)}
+                                  {item.default ? ' · default' : ''}
+                                </option>
+                              ))}
+                          </Select>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        className="ds-btn is-outline"
+                        disabled={busy || !variant}
+                        onClick={() => void preview(variant, undefined, audioChoice || undefined)}
+                      >
+                        Review selected quality
+                      </button>
+                    </>
+                  )}
+                  {review?.kind === 'media' && (
+                    <>
+                      {review.live && (
+                        <label>
+                          Recording duration (minutes)
+                          <input
+                            type="number"
+                            min="0.017"
+                            max="1440"
+                            step="any"
+                            value={recordingMinutes}
+                            onChange={(event) => setRecordingMinutes(event.target.value)}
+                          />
+                          <span className="small muted">
+                            Record from the available live window. Use Finish recording to save
+                            earlier. Keep this manager open. A missed segment stops recording and
+                            retains verified parts.
+                          </span>
+                        </label>
+                      )}
+                      <p role="status">
+                        {review.parts} media parts · {review.duration.toFixed(1)} seconds. Output:
+                        MP4.
+                        {review.audioUrl && (
+                          <> Selected audio: {audioLabel}. Separate tracks will be combined.</>
+                        )}
+                        {review.encrypted &&
+                          ' AES-128: public key resources will be requested with the listed website permissions. Encrypted parts are limited to 16 MiB.'}
+                        Container and source identity are checked before saving.
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+              {kind === 'dash' && (
+                <div className="form-stack">
+                  <p className="small muted">
+                    Review unprotected H.264/AAC DASH. Select video quality and audio, then review
+                    the selection. Completed periods produce MP4; a dynamic manifest can be recorded
+                    for a chosen duration or finished manually.
+                  </p>
+                  <button
+                    type="button"
+                    className="ds-btn is-outline"
+                    disabled={busy}
+                    onClick={() => void preview()}
+                  >
+                    Review DASH manifest
+                  </button>
+                  {grant && (
+                    <button
+                      type="button"
+                      className="ds-btn is-outline"
+                      disabled={busy}
+                      onClick={() => void preview(undefined, grant)}
+                    >
+                      Allow stream website
+                    </button>
+                  )}
+                  {dashReview && dashSelection && (
+                    <>
+                      {dashReview.live && (
+                        <label>
+                          Recording duration (minutes)
+                          <input
+                            type="number"
+                            min="0.017"
+                            max="1440"
+                            step="any"
+                            value={recordingMinutes}
+                            onChange={(event) => setRecordingMinutes(event.target.value)}
+                          />
+                          <span className="small muted">
+                            Keep this manager open. Finish recording saves the verified video and
+                            audio already received.
+                          </span>
+                        </label>
+                      )}
+                      <label>
+                        Video quality
+                        <Select
+                          aria-label="DASH video quality"
+                          value={dashSelection.videoId}
+                          onChange={(event) =>
+                            setDashSelection({ ...dashSelection, videoId: event.target.value })
+                          }
+                        >
+                          {dashReview.choices
+                            .filter((item) => item.kind === 'video')
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.width && item.height
+                                  ? `${item.width}×${item.height}`
+                                  : item.id}{' '}
+                                · {Math.round(item.bandwidth / 1000)} kb/s
+                              </option>
+                            ))}
+                        </Select>
+                      </label>
+                      <label>
+                        Audio / language
+                        <Select
+                          aria-label="DASH audio language"
+                          value={dashSelection.audioId ?? ''}
+                          onChange={(event) =>
+                            setDashSelection({ ...dashSelection, audioId: event.target.value })
+                          }
+                        >
+                          <option value="">No external audio / use embedded audio</option>
+                          {dashReview.choices
+                            .filter((item) => item.kind === 'audio')
+                            .map((item) => (
+                              <option key={item.id} value={item.id}>
+                                {item.language ?? item.id} · {Math.round(item.bandwidth / 1000)}{' '}
+                                kb/s
+                              </option>
+                            ))}
+                        </Select>
+                      </label>
+                      <button
+                        type="button"
+                        className="ds-btn is-outline"
+                        disabled={busy}
+                        onClick={() => void preview()}
+                      >
+                        Review selected DASH tracks
+                      </button>
+                      {JSON.stringify(dashSelection) === JSON.stringify(dashReview.selection) && (
+                        <p role="status">
+                          {dashReview.parts} media parts · {dashReview.duration.toFixed(1)} seconds.
+                          Output: MP4. Selected video: {dashSelection.videoId}; audio:{' '}
+                          {dashSelection.audioId || 'embedded'}. Both sources are checked on resume.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              <div className="row">
+                <label htmlFor="add-mode">Connection mode</label>
+                <Select
+                  id="add-mode"
+                  aria-describedby="connection-mode-help"
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value as 'auto' | 'manual')}
+                >
+                  <option value="auto">Adaptive (recommended)</option>
+                  <option value="manual">Manual</option>
+                </Select>
+              </div>
+              <p id="connection-mode-help" className="connection-help">
+                {mode === 'auto'
+                  ? 'Adaptive adjusts the number of connections as the file downloads, up to your maximum.'
+                  : 'Manual uses your selected connection count when the server supports it.'}
+              </p>
+              <div className="row">
+                <label htmlFor="add-max">Maximum connections</label>
+                <Select
+                  id="add-max"
+                  value={split ? connections : 1}
+                  onChange={(event) => {
+                    const n = Number(event.target.value);
+                    setSplit(n > 1);
+                    if (n > 1) setConnections(n);
+                  }}
+                >
+                  {[1, 2, 4, 8, 16].map((n) => (
                     <option key={n} value={n}>
                       {n}
                     </option>
                   ))}
                 </Select>
               </div>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={scheduled}
-                  onChange={(event) => {
-                    setScheduled(event.target.checked);
-                    if (event.target.checked) setTab('schedule');
-                  }}
-                />
-                Schedule download
-              </label>
-            </div>
-          </div>
-          <div
-            id="add-panel-advanced"
-            role="tabpanel"
-            aria-labelledby="add-tab-advanced"
-            data-panel="advanced"
-            hidden={tab !== 'advanced'}
-            className="panel"
-          >
-            <div className="row" hidden={!!embedded}>
-              <label htmlFor="add-kind">Download type</label>
-              <Select
-                id="add-kind"
-                value={kind}
-                onChange={(event) => {
-                  inspection.current?.abort();
-                  setBusy(false);
-                  setKind(event.target.value as 'file' | 'hls' | 'dash');
-                  setReview(null);
-                  setDashReview(null);
-                  setDashSelection(undefined);
-                  setGrant(null);
-                }}
-              >
-                <option value="file">Direct file</option>
-                <option value="hls">HLS video / live recording</option>
-                <option value="dash">DASH video / live recording</option>
-              </Select>
-            </div>
-            {kind === 'hls' && (
-              <div className="form-stack">
-                <p className="small muted">
-                  Review H.264/AAC HLS and choose a quality. Separate MP4 audio can be combined for
-                  completed media. A live rendition with audio included can be recorded for a chosen
-                  duration or finished manually. MP4 and continuous MPEG-TS parts produce MP4; the
-                  first TS part needs a keyframe. Clear or ordinary AES-128 is supported. TS parts
-                  are limited to 16 MiB. Completed streams support separate audio and compatible
-                  discontinuities; a new TS period needs a keyframe.
-                </p>
-                <button
-                  type="button"
-                  className="ds-btn is-outline"
-                  disabled={busy}
-                  onClick={() => void preview()}
-                >
-                  Review HLS playlist
-                </button>
-                {grant && (
-                  <button
-                    type="button"
-                    className="ds-btn is-outline"
-                    disabled={busy}
-                    onClick={() =>
-                      void preview(
-                        review?.kind === 'master' ? variant : undefined,
-                        grant,
-                        audioChoice || undefined,
-                      )
-                    }
-                  >
-                    Allow stream website
-                  </button>
-                )}
-                {review?.kind === 'master' && (
-                  <>
-                    <label>
-                      Video quality
-                      <Select
-                        value={variant}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setVariant(value);
-                          const group = review.variants.find(
-                            (item) => item.url === value,
-                          )?.audioGroup;
-                          const choices = review.audio.filter((item) => item.group === group),
-                            selected = choices.find((item) => item.default) ?? choices[0];
-                          setAudioChoice(selected?.url ?? '');
-                          setAudioLabel(selected ? audioName(selected) : '');
-                        }}
-                      >
-                        {review.variants.map((item) => (
-                          <option key={item.url} value={item.url}>
-                            {item.resolution ?? 'Rendition'} · {Math.round(item.bandwidth / 1000)}{' '}
-                            kb/s
-                            {item.externalAudio ? ' · choose audio' : ''}
-                          </option>
-                        ))}
-                      </Select>
-                    </label>
-                    {review.audio.some(
-                      (item) =>
-                        item.group ===
-                        review.variants.find((variantOption) => variantOption.url === variant)
-                          ?.audioGroup,
-                    ) && (
-                      <label>
-                        Audio / language
-                        <Select
-                          value={audioChoice}
-                          onChange={(event) => {
-                            setAudioChoice(event.target.value);
-                            const choice = review.audio.find(
-                              (item) => item.url === event.target.value,
-                            );
-                            setAudioLabel(choice ? audioName(choice) : '');
-                          }}
-                        >
-                          {review.audio
-                            .filter(
-                              (item) =>
-                                item.group ===
-                                review.variants.find((option) => option.url === variant)
-                                  ?.audioGroup,
-                            )
-                            .map((item) => (
-                              <option key={item.name} value={item.url ?? ''}>
-                                {audioName(item)}
-                                {item.default ? ' · default' : ''}
-                              </option>
-                            ))}
-                        </Select>
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      className="ds-btn is-outline"
-                      disabled={busy || !variant}
-                      onClick={() => void preview(variant, undefined, audioChoice || undefined)}
-                    >
-                      Review selected quality
-                    </button>
-                  </>
-                )}
-                {review?.kind === 'media' && (
-                  <>
-                    {review.live && (
-                      <label>
-                        Recording duration (minutes)
-                        <input
-                          type="number"
-                          min="0.017"
-                          max="1440"
-                          step="any"
-                          value={recordingMinutes}
-                          onChange={(event) => setRecordingMinutes(event.target.value)}
-                        />
-                        <span className="small muted">
-                          Record from the available live window. Use Finish recording to save
-                          earlier. Keep this manager open. A missed segment stops recording and
-                          retains verified parts.
-                        </span>
-                      </label>
-                    )}
-                    <p role="status">
-                      {review.parts} media parts · {review.duration.toFixed(1)} seconds. Output:
-                      MP4.
-                      {review.audioUrl && (
-                        <> Selected audio: {audioLabel}. Separate tracks will be combined.</>
-                      )}
-                      {review.encrypted &&
-                        ' AES-128: public key resources will be requested with the listed website permissions. Encrypted parts are limited to 16 MiB.'}
-                      Container and source identity are checked before saving.
-                    </p>
-                  </>
-                )}
-              </div>
-            )}
-            {kind === 'dash' && (
-              <div className="form-stack">
-                <p className="small muted">
-                  Review unprotected H.264/AAC DASH. Select video quality and audio, then review the
-                  selection. Completed periods produce MP4; a dynamic manifest can be recorded for a
-                  chosen duration or finished manually.
-                </p>
-                <button
-                  type="button"
-                  className="ds-btn is-outline"
-                  disabled={busy}
-                  onClick={() => void preview()}
-                >
-                  Review DASH manifest
-                </button>
-                {grant && (
-                  <button
-                    type="button"
-                    className="ds-btn is-outline"
-                    disabled={busy}
-                    onClick={() => void preview(undefined, grant)}
-                  >
-                    Allow stream website
-                  </button>
-                )}
-                {dashReview && dashSelection && (
-                  <>
-                    {dashReview.live && (
-                      <label>
-                        Recording duration (minutes)
-                        <input
-                          type="number"
-                          min="0.017"
-                          max="1440"
-                          step="any"
-                          value={recordingMinutes}
-                          onChange={(event) => setRecordingMinutes(event.target.value)}
-                        />
-                        <span className="small muted">
-                          Keep this manager open. Finish recording saves the verified video and
-                          audio already received.
-                        </span>
-                      </label>
-                    )}
-                    <label>
-                      Video quality
-                      <Select
-                        aria-label="DASH video quality"
-                        value={dashSelection.videoId}
-                        onChange={(event) =>
-                          setDashSelection({ ...dashSelection, videoId: event.target.value })
-                        }
-                      >
-                        {dashReview.choices
-                          .filter((item) => item.kind === 'video')
-                          .map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.width && item.height ? `${item.width}×${item.height}` : item.id}{' '}
-                              · {Math.round(item.bandwidth / 1000)} kb/s
-                            </option>
-                          ))}
-                      </Select>
-                    </label>
-                    <label>
-                      Audio / language
-                      <Select
-                        aria-label="DASH audio language"
-                        value={dashSelection.audioId ?? ''}
-                        onChange={(event) =>
-                          setDashSelection({ ...dashSelection, audioId: event.target.value })
-                        }
-                      >
-                        <option value="">No external audio / use embedded audio</option>
-                        {dashReview.choices
-                          .filter((item) => item.kind === 'audio')
-                          .map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.language ?? item.id} · {Math.round(item.bandwidth / 1000)} kb/s
-                            </option>
-                          ))}
-                      </Select>
-                    </label>
-                    <button
-                      type="button"
-                      className="ds-btn is-outline"
-                      disabled={busy}
-                      onClick={() => void preview()}
-                    >
-                      Review selected DASH tracks
-                    </button>
-                    {JSON.stringify(dashSelection) === JSON.stringify(dashReview.selection) && (
-                      <p role="status">
-                        {dashReview.parts} media parts · {dashReview.duration.toFixed(1)} seconds.
-                        Output: MP4. Selected video: {dashSelection.videoId}; audio:{' '}
-                        {dashSelection.audioId || 'embedded'}. Both sources are checked on resume.
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
-            <div className="row">
-              <label htmlFor="add-mode">Connection mode</label>
-              <Select
-                id="add-mode"
-                aria-describedby="connection-mode-help"
-                value={mode}
-                onChange={(event) => setMode(event.target.value as 'auto' | 'manual')}
-              >
-                <option value="auto">Adaptive (recommended)</option>
-                <option value="manual">Manual</option>
-              </Select>
-            </div>
-            <p id="connection-mode-help" className="connection-help">
-              {mode === 'auto'
-                ? 'Adaptive adjusts the number of connections as the file downloads, up to your maximum.'
-                : 'Manual uses your selected connection count when the server supports it.'}
-            </p>
-            <div className="row">
-              <label htmlFor="add-max">Maximum connections</label>
-              <Select
-                id="add-max"
-                value={split ? connections : 1}
-                onChange={(event) => {
-                  const n = Number(event.target.value);
-                  setSplit(n > 1);
-                  if (n > 1) setConnections(n);
-                }}
-              >
-                {[1, 2, 4, 8, 16].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="row">
-              <label htmlFor="add-speed">Speed limit</label>
-              <div className="speed-row">
-                <input
-                  id="add-speed"
-                  type="number"
-                  min="0"
-                  value={speed}
-                  onChange={(event) => setSpeed(event.target.value)}
-                />
-                <Select
-                  size="sm"
-                  aria-label="Speed unit"
-                  value={unit}
-                  onChange={(event) => setUnit(event.target.value as 'KB' | 'MB')}
-                >
-                  <option value="KB">KB/s</option>
-                  <option value="MB">MB/s</option>
-                </Select>
-                <span className="muted small">(0 = unlimited)</span>
-              </div>
-            </div>
-            <div className="row">
-              <span className="row-label">Use browser cookies</span>
-              <span
-                className="switch-static"
-                title="Use the session only on the download URL's origin; other hosts receive no cookies."
-              >
-                <input
-                  type="checkbox"
-                  checked={useBrowserCookies}
-                  onChange={(event) => {
-                    inspection.current?.abort();
-                    setBusy(false);
-                    setReview(null);
-                    setDashReview(null);
-                    setUseBrowserCookies(event.target.checked);
-                  }}
-                  aria-label="Use browser cookies"
-                />
-              </span>
-            </div>
-            <div className="row">
-              <span className="row-label">Referrer</span>
-              <span className="muted">Omitted</span>
-            </div>
-            <div className="row">
-              <span className="row-label">User agent</span>
-              <span className="muted">Chrome default</span>
-            </div>
-            <div className="row">
-              <label htmlFor="add-hash">Expected SHA-256</label>
-              <input
-                id="add-hash"
-                name="hash"
-                minLength={64}
-                maxLength={64}
-                pattern="[a-fA-F0-9]{64}"
-                placeholder="optional · 64-character checksum"
-                spellCheck={false}
-              />
-            </div>
-            <button
-              type="button"
-              className="ds-link browser-fallback"
-              onClick={() => void useBrowser()}
-              disabled={busy || kind !== 'file'}
-            >
-              <ExternalLink size={16} /> Use browser
-            </button>
-          </div>
-          <div
-            id="add-panel-schedule"
-            role="tabpanel"
-            aria-labelledby="add-tab-schedule"
-            data-panel="schedule"
-            hidden={tab !== 'schedule'}
-            className="panel"
-          >
-            <div className="row">
-              <label htmlFor="add-queue">Download queue</label>
-              <Select
-                id="add-queue"
-                name="queueId"
-                defaultValue={newQueueId(snapshot.settings)}
-              >
-                <option value="default">Default queue</option>
-                {snapshot.settings.queues.map((queue) => (
-                  <option key={queue.id} value={queue.id}>
-                    {queue.name}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div className="row">
-              <label htmlFor="add-priority">Priority</label>
-              <Select id="add-priority" name="priority" defaultValue="0">
-                <option value="2">High</option>
-                <option value="0">Normal</option>
-                <option value="-2">Low</option>
-              </Select>
-            </div>
-            <div className="checks">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={scheduled}
-                  onChange={(event) => setScheduled(event.target.checked)}
-                />
-                Schedule download
-              </label>
-            </div>
-            {scheduled && (
               <div className="row">
-                <label htmlFor="add-time">Start time</label>
-                <DateTimePicker
-                  id="add-time"
-                  name="schedule"
-                  defaultValue={soon()}
-                  aria-label="Start time"
+                <label htmlFor="add-speed">Speed limit</label>
+                <div className="speed-row">
+                  <input
+                    id="add-speed"
+                    type="number"
+                    min="0"
+                    value={speed}
+                    onChange={(event) => setSpeed(event.target.value)}
+                  />
+                  <Select
+                    size="sm"
+                    aria-label="Speed unit"
+                    value={unit}
+                    onChange={(event) => setUnit(event.target.value as 'KB' | 'MB')}
+                  >
+                    <option value="KB">KB/s</option>
+                    <option value="MB">MB/s</option>
+                  </Select>
+                  <span className="muted small">(0 = unlimited)</span>
+                </div>
+              </div>
+              <div className="row">
+                <span className="row-label">Use browser cookies</span>
+                <span
+                  className="switch-static"
+                  title="Use the session only on the download URL's origin; other hosts receive no cookies."
+                >
+                  <input
+                    type="checkbox"
+                    checked={useBrowserCookies}
+                    onChange={(event) => {
+                      inspection.current?.abort();
+                      setBusy(false);
+                      setReview(null);
+                      setDashReview(null);
+                      setUseBrowserCookies(event.target.checked);
+                    }}
+                    aria-label="Use browser cookies"
+                  />
+                </span>
+              </div>
+              <div className="row">
+                <span className="row-label">Referrer</span>
+                <span className="muted">Omitted</span>
+              </div>
+              <div className="row">
+                <span className="row-label">User agent</span>
+                <span className="muted">Chrome default</span>
+              </div>
+              <div className="row">
+                <label htmlFor="add-hash">Expected SHA-256</label>
+                <input
+                  id="add-hash"
+                  name="hash"
+                  minLength={64}
+                  maxLength={64}
+                  pattern="[a-fA-F0-9]{64}"
+                  placeholder="optional · 64-character checksum"
+                  spellCheck={false}
                 />
               </div>
+              <button
+                type="button"
+                className="ds-link browser-fallback"
+                onClick={() => void useBrowser()}
+                disabled={busy || kind !== 'file'}
+              >
+                <ExternalLink size={16} /> Use browser
+              </button>
+            </div>
+            <div
+              id="add-panel-schedule"
+              role="tabpanel"
+              aria-labelledby="add-tab-schedule"
+              data-panel="schedule"
+              hidden={tab !== 'schedule'}
+              className="panel"
+            >
+              <div className="row">
+                <label htmlFor="add-queue">Download queue</label>
+                <Select id="add-queue" name="queueId" defaultValue={newQueueId(snapshot.settings)}>
+                  <option value="default">Default queue</option>
+                  {snapshot.settings.queues.map((queue) => (
+                    <option key={queue.id} value={queue.id}>
+                      {queue.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="row">
+                <label htmlFor="add-priority">Priority</label>
+                <Select id="add-priority" name="priority" defaultValue="0">
+                  <option value="2">High</option>
+                  <option value="0">Normal</option>
+                  <option value="-2">Low</option>
+                </Select>
+              </div>
+              <div className="checks">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={scheduled}
+                    onChange={(event) => setScheduled(event.target.checked)}
+                  />
+                  Schedule download
+                </label>
+              </div>
+              {scheduled && (
+                <div className="row">
+                  <label htmlFor="add-time">Start time</label>
+                  <DateTimePicker
+                    id="add-time"
+                    name="schedule"
+                    defaultValue={soon()}
+                    aria-label="Start time"
+                  />
+                </div>
+              )}
+            </div>
+            <label className="remember-row">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(event) => setRemember(event.target.checked)}
+              />
+              Remember my settings for this site
+            </label>
+          </Wrap>
+        )}
+        {error && (
+          <div role="alert" className="ds-notice is-error">
+            <span className="ds-notice-text">{error}</span>
+            {error.includes('Companion Helper') && (
+              <button
+                type="button"
+                className="ds-btn is-outline is-small"
+                onClick={() => {
+                  onClose();
+                  if (embedded && globalThis.chrome?.runtime?.id) {
+                    void chrome.runtime.sendMessage({
+                      type: 'open-manager',
+                      hash: '#settings=settings-helper',
+                    });
+                  } else {
+                    location.hash = '#settings=settings-helper';
+                  }
+                }}
+              >
+                Open helper settings
+              </button>
             )}
           </div>
-          {error && (
-            <p role="alert" className="error-message">
-              {error}
-            </p>
-          )}
-          <label className="remember-row">
-            <input
-              type="checkbox"
-              checked={remember}
-              onChange={(event) => setRemember(event.target.checked)}
-            />
-            Remember my settings for this site
-          </label>
-        </Wrap>
+        )}
         <footer className="modal-footer add-footer">
           <button
             type="button"
@@ -1052,18 +1125,20 @@ export function AddDownload({
           >
             Cancel
           </button>
-          <button
-            type="button"
-            className="ds-btn is-outline"
-            disabled={busy}
-            title="Add to the list without starting"
-            onClick={() => {
-              addOnly.current = true;
-              formRef.current?.requestSubmit();
-            }}
-          >
-            Add paused
-          </button>
+          {!isYouTube && (
+            <button
+              type="button"
+              className="ds-btn is-outline"
+              disabled={busy}
+              title="Add to the list without starting"
+              onClick={() => {
+                addOnly.current = true;
+                formRef.current?.requestSubmit();
+              }}
+            >
+              Add paused
+            </button>
+          )}
           <button className="ds-btn is-primary" disabled={busy}>
             <ArrowDownToLine size={16} />
             {busy ? 'Working…' : 'Start download'}

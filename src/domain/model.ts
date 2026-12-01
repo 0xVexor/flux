@@ -107,6 +107,10 @@ export interface DownloadJob {
   stagedRemoved?: boolean;
   /** Chrome download id of the automatic save into the Downloads folder. */
   savedDownloadId?: number | null;
+  /** Exact path on disk when downloaded by the optional Companion Helper. */
+  helperPath?: string | null;
+  /** True when the transfer is managed by the optional Companion Helper (yt-dlp). */
+  helperJob?: boolean;
   activeMs: number;
   permissionOrigin?: string | null;
   capturePending?: boolean;
@@ -166,6 +170,8 @@ export interface Settings {
   theme: 'dark' | 'light' | 'system';
   notifications: boolean;
   interception: boolean;
+  videoBar: boolean;
+  onboardingDone?: boolean;
   excludedHosts: string[];
   fileExtensions: string[];
   retentionDays: number;
@@ -207,6 +213,7 @@ export const defaultSettings: Settings = {
   theme: 'light',
   notifications: false,
   interception: false,
+  videoBar: true,
   excludedHosts: [],
   fileExtensions: [
     'zip',

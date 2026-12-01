@@ -47,8 +47,21 @@ export function showPageToast(
   theme: 'dark' | 'light' | 'system',
   palettes: typeof toastPalettes,
 ) {
-  const id = 'flux-page-toast';
-  document.getElementById(id)?.remove();
+  const attr = 'data-flux-toast';
+  const layout = () => {
+    const hosts = Array.from(document.querySelectorAll(`[${attr}]`)) as HTMLElement[];
+    while (hosts.length > 3) {
+      const oldest = hosts.shift();
+      oldest?.remove();
+    }
+    let offset = 16;
+    for (let i = hosts.length - 1; i >= 0; i--) {
+      const el = hosts[i];
+      if (!el) continue;
+      el.style.top = `${offset}px`;
+      offset += (el.offsetHeight || 76) + 8;
+    }
+  };
   const mode =
     theme === 'system'
       ? matchMedia('(prefers-color-scheme: light)').matches
@@ -91,8 +104,9 @@ export function showPageToast(
   };
 
   const host = document.createElement('div');
-  host.id = id;
-  host.style.cssText = 'all:initial;direction:ltr;position:fixed;top:16px;right:16px;z-index:2147483647;';
+  host.setAttribute(attr, '1');
+  host.style.cssText =
+    'all:initial;direction:ltr;position:fixed;top:16px;right:16px;z-index:2147483647;transition:top .18s ease;';
   const root = host.attachShadow({ mode: 'closed' });
   const card = make(
     'div',
@@ -132,7 +146,10 @@ export function showPageToast(
   const close = () => {
     card.style.opacity = '0';
     card.style.transform = 'translateY(-8px)';
-    setTimeout(() => host.remove(), 200);
+    setTimeout(() => {
+      host.remove();
+      layout();
+    }, 200);
   };
   const button = (label: string, primary: boolean, action: 'retry' | 'open') => {
     const el = make(
@@ -173,6 +190,7 @@ export function showPageToast(
   card.append(symbol, body, dismiss);
   root.appendChild(card);
   document.documentElement.appendChild(host);
+  layout();
   requestAnimationFrame(() => {
     card.style.opacity = '1';
     card.style.transform = 'translateY(0)';

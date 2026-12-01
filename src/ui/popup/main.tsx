@@ -117,11 +117,19 @@ function Popup() {
     void chrome.storage.session.get('downloadNotice').then((stored) => show(stored.downloadNotice));
     return () => chrome.storage.onChanged.removeListener(changed);
   }, []);
+  const clearNotice = useCallback(() => {
+    setFinished(null);
+    if (globalThis.chrome?.storage?.session)
+      void chrome.storage.session.remove('downloadNotice').catch(() => undefined);
+  }, []);
   useEffect(() => {
     if (finished?.kind !== 'saved') return;
-    const timer = setTimeout(() => window.close(), SAVED_POPUP_MS);
+    const timer = setTimeout(() => {
+      clearNotice();
+      window.close();
+    }, SAVED_POPUP_MS);
     return () => clearTimeout(timer);
-  }, [finished]);
+  }, [finished, clearNotice]);
   const [choice, setChoice] = useState<QueueChoice | null>(null);
   useEffect(() => {
     if (!globalThis.chrome?.storage?.session) return;
@@ -287,9 +295,16 @@ function Popup() {
       <NoticeView
         key={finished.at}
         notice={finished}
-        onClose={() => window.close()}
-        onOpenManager={() => void open()}
+        onClose={() => {
+          clearNotice();
+          window.close();
+        }}
+        onOpenManager={() => {
+          clearNotice();
+          void open();
+        }}
         onRetry={() => {
+          clearNotice();
           void chrome.runtime
             .sendMessage({ type: 'command', id: finished.id, action: 'retry' })
             .finally(() => window.close());
