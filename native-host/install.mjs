@@ -122,14 +122,41 @@ if (process.platform === 'win32') {
   manifest.path = wrapper;
   const targetDir =
     process.platform === 'darwin'
-      ? join(homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts')
+      ? join(
+          homedir(),
+          'Library',
+          'Application Support',
+          'Google',
+          'Chrome',
+          'NativeMessagingHosts',
+        )
       : join(homedir(), '.config', 'google-chrome', 'NativeMessagingHosts');
   await mkdir(targetDir, { recursive: true });
   const manifestPath = join(targetDir, `${HOST_NAME}.json`);
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
   console.log(`Installed ${HOST_NAME} at ${manifestPath}`);
+
+  // Also register for Firefox so the same companion helper works on Firefox.
+  const firefoxDir =
+    process.platform === 'darwin'
+      ? join(homedir(), 'Library', 'Application Support', 'Mozilla', 'NativeMessagingHosts')
+      : join(homedir(), '.mozilla', 'native-messaging-hosts');
+  await mkdir(firefoxDir, { recursive: true });
+  const firefoxManifest = {
+    name: HOST_NAME,
+    description: manifest.description,
+    path: manifest.path,
+    type: 'stdio',
+    allowed_extensions: ['flux@vexor.dev'],
+  };
+  const firefoxManifestPath = join(firefoxDir, `${HOST_NAME}.json`);
+  await writeFile(firefoxManifestPath, JSON.stringify(firefoxManifest, null, 2), 'utf8');
+  console.log(`Installed Firefox host at ${firefoxManifestPath}`);
 }
 
 await ensureMediaTools().catch((error) => {
-  console.warn('Warning while installing media tools:', error instanceof Error ? error.message : error);
+  console.warn(
+    'Warning while installing media tools:',
+    error instanceof Error ? error.message : error,
+  );
 });

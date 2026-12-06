@@ -414,6 +414,7 @@ export function App() {
     new URLSearchParams(location.hash.slice(1)).get('error') ?? '',
   );
   const [initialMedia, setInitialMedia] = useState<'hls' | 'dash' | undefined>();
+  const [initialReferer, setInitialReferer] = useState<string | undefined>();
   const [mobileNav, setMobileNav] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const display = useDisplayOptions();
@@ -512,6 +513,7 @@ export function App() {
       if (params.has('add')) {
         const media = params.get('media');
         setInitialMedia(media === 'hls' || media === 'dash' ? media : undefined);
+        setInitialReferer(params.get('ref') ?? undefined);
         setInitialUrl(params.get('add') ?? '');
         setAdd(true);
       }
@@ -525,7 +527,13 @@ export function App() {
           );
         }
       }
-      if (params.has('add') || params.has('error') || params.has('settings'))
+      if (params.has('welcome')) setView('downloads');
+      if (
+        params.has('add') ||
+        params.has('error') ||
+        params.has('settings') ||
+        params.has('welcome')
+      )
         history.replaceState(null, '', location.pathname + location.search);
     };
     handler();
@@ -746,6 +754,10 @@ export function App() {
       setSelection(new Set());
     });
   const title = navigation.find((item) => item.id === view)?.label || view;
+  const showOnboarding =
+    !snapshot.settings.onboardingDone &&
+    (snapshot.jobs.length === 0 || location.hash.includes('welcome'));
+  if (showOnboarding) return <Onboarding snapshot={snapshot} manager={manager} run={run} />;
   return (
     <div
       className="app-shell"
@@ -987,7 +999,6 @@ export function App() {
                 </div>
               </section>
             )}
-          {view !== 'settings' && <Onboarding snapshot={snapshot} manager={manager} run={run} />}
           {view !== 'settings' &&
             (snapshot.settings.onboardingDone ||
               snapshot.jobs.length > 0 ||
@@ -1464,10 +1475,12 @@ export function App() {
           key={initialUrl}
           initialUrl={initialUrl}
           initialMedia={initialMedia}
+          initialReferer={initialReferer}
           manager={manager}
           onClose={() => {
             setAdd(false);
             setInitialMedia(undefined);
+            setInitialReferer(undefined);
             if (location.hash === '#add')
               history.replaceState(null, '', location.pathname + location.search);
           }}

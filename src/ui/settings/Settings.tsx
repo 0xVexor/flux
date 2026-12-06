@@ -83,8 +83,15 @@ function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
   const extId = helper?.extensionId ?? globalThis.chrome?.runtime?.id ?? '<extension-id>';
   const installCmd = `node native-host/install.mjs --extension-id ${extId}`;
   const isWin = typeof navigator !== 'undefined' && navigator.userAgent.includes('Windows');
+  const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac');
+  const macPkgUrl =
+    'https://github.com/0xVexor/flux/releases/latest/download/Flux-Helper-macOS.pkg';
 
   const downloadInstaller = () => {
+    if (isMac) {
+      window.open(macPkgUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const content = `@echo off\r\necho Run from the Flux project folder:\r\n${installCmd}\r\npause\r\n`;
     const blob = new Blob([content], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
@@ -119,22 +126,24 @@ function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
       )}
       {!helper?.connected && (
         <div className="notice">
-          <p className="small muted">
-            To install the helper, run this command from the Flux project folder, then click Check
-            connection:
-          </p>
           <div className="folder-row">
-            <code className="small">{installCmd}</code>
-            <div className="onboarding-actions">
-              {isWin && (
-                <button
-                  type="button"
-                  className="ds-btn is-outline is-small"
-                  onClick={downloadInstaller}
-                >
-                  Download installer
-                </button>
-              )}
+            <span className="small muted">
+              Install the helper once, then click Check connection.
+            </span>
+            {(isMac || isWin) && (
+              <button
+                type="button"
+                className="ds-btn is-outline is-small"
+                onClick={downloadInstaller}
+              >
+                {isMac ? 'Download macOS Installer (.pkg)' : 'Download Windows Installer'}
+              </button>
+            )}
+          </div>
+          <details>
+            <summary className="small muted">Developer / Terminal install</summary>
+            <div className="folder-row">
+              <code className="small">{installCmd}</code>
               <button
                 type="button"
                 className="ds-btn is-outline is-small"
@@ -148,7 +157,7 @@ function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
                 {copied ? 'Copied' : 'Copy command'}
               </button>
             </div>
-          </div>
+          </details>
         </div>
       )}
     </div>

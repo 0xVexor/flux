@@ -160,23 +160,118 @@ async function revealFile(filePath) {
 function ytFormatFor(quality) {
   switch (quality) {
     case 'audio':
-      return { format: 'ba[ext=m4a]/ba/b', merge: false };
+      return {
+        format: 'ba[protocol!*=m3u8][ext=m4a]/ba[protocol!*=m3u8]/ba/b',
+        sort: null,
+        merge: false,
+      };
     case '2160':
     case '1440':
     case '1080':
     case '720':
     case '480':
     case '360':
+    case '240':
+    case '144':
       return {
-        format: `bv*[height<=${quality}][ext=mp4]+ba[ext=m4a]/b[height<=${quality}][ext=mp4]/bv*[height<=${quality}]+ba/b[height<=${quality}]/b`,
+        format: 'bv*[protocol!*=m3u8]+ba[protocol!*=m3u8]/bv*+ba/b',
+        sort: `res:${quality},ext:mp4:m4a`,
         merge: true,
       };
     default:
-      return { format: 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b', merge: true };
+      return {
+        format: 'bv*[protocol!*=m3u8]+ba[protocol!*=m3u8]/bv*+ba/b',
+        sort: 'ext:mp4:m4a',
+        merge: true,
+      };
   }
 }
 
-async function ytDownload(id, url, folderName, subfolder, quality) {
+async function inspectWithYtdlp(targetUrl, refArgs, env, ytdlp) {
+  const { stdout } = await execFileAsync(
+    ytdlp,
+    ['-J', '--no-playlist', '--no-warnings', ...refArgs, targetUrl],
+    {
+      env,
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
+  const info = JSON.parse(stdout);
+  const formats = Array.isArray(info?.formats) ? info.formats : [];
+  const heights = new Map();
+  let bestAudioSize = 0;
+  for (const f of formats) {
+    if (f.vcodec === 'none' && f.acodec && f.acodec !== 'none') {
+      const sz = Number(f.filesize || f.filesize_approx || 0);
+      if (sz > bestAudioSize) bestAudioSize = sz;
+      continue;
+    }
+    if (!f.vcodec || f.vcodec === 'none') continue;
+    const w = Number(f.width || 0);
+    const h = Number(f.height || 0);
+    const res = w > 0 && h > 0 ? Math.min(w, h) : h || w;
+    if (!res || res < 144) continue;
+    const standard =
+      [2160, 1440, 1080, 720, 480, 360, 240, 144].find((s) => Math.abs(s - res) <= 20) ?? res;
+    const sz = Number(f.filesize || f.filesize_approx || 0);
+    const prev = heights.get(standard) ?? 0;
+    if (sz > prev) heights.set(standard, sz);
+  }
+  const options = [...heights.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([height, videoSize]) => ({
+      value: String(height),
+      label:
+        height >= 2160
+          ? `${height}p (4K)`
+          : height === 1440
+            ? '1440p (QHD)'
+            : height === 1080
+              ? '1080p (Full HD)'
+              : height === 720
+                ? '720p (HD)'
+                : `${height}p`,
+      size: videoSize ? videoSize + bestAudioSize : null,
+    }));
+  return {
+    ok: true,
+    resolvedUrl: targetUrl,
+    title: typeof info?.title === 'string' ? info.title : undefined,
+    duration: typeof info?.duration === 'number' ? info.duration : undefined,
+    options,
+    audioSize: bestAudioSize || null,
+  };
+}
+
+async function ytInspect(url, referer) {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url))
+    throw new Error('Only http(s) URLs are supported.');
+  const ytdlp = await findBinary('yt-dlp');
+  if (!ytdlp) throw new Error('yt-dlp is not installed.');
+  const extraPath =
+    process.platform === 'win32' ? '' : '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin';
+  const env = {
+    ...process.env,
+    PATH: extraPath ? `${extraPath}:${process.env.PATH ?? ''}` : process.env.PATH,
+  };
+  const hasReferer =
+    typeof referer === 'string' && /^https?:\/\//i.test(referer) && referer !== url;
+  const refArgs = hasReferer ? ['--referer', referer] : [];
+  // Prefer the page URL when yt-dlp has a native extractor for it (avoids 2s preview/chunk URLs).
+  if (hasReferer && !/\.(m3u8|mpd)(?:$|[?#])/i.test(url)) {
+    try {
+      const pageResult = await inspectWithYtdlp(referer, [], env, ytdlp);
+      if (pageResult.options.length > 0 || (pageResult.duration ?? 0) > 15) {
+        return pageResult;
+      }
+    } catch {
+      /* no native extractor for referer; fall back to direct media URL */
+    }
+  }
+  return await inspectWithYtdlp(url, refArgs, env, ytdlp);
+}
+
+async function ytDownload(id, url, folderName, subfolder, quality, referer) {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url))
     throw new Error('Only http(s) URLs are supported.');
   const ytdlp = await findBinary('yt-dlp');
@@ -188,16 +283,26 @@ async function ytDownload(id, url, folderName, subfolder, quality) {
     );
   const ffmpeg = await findBinary('ffmpeg');
   const outDir = await resolveKnownFolder(folderName, subfolder);
-  const { format, merge } = ytFormatFor(quality);
+  const { format, sort, merge } = ytFormatFor(quality);
+  const refArgs =
+    typeof referer === 'string' && /^https?:\/\//i.test(referer) ? ['--referer', referer] : [];
   const args = [
     '--no-playlist',
     '--newline',
     '--progress',
+    '--retries',
+    '10',
+    '--fragment-retries',
+    '10',
+    '--concurrent-fragments',
+    '2',
     '--progress-template',
     'download:FLUX_PROG:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s:%(progress.speed)s',
     '-f',
     format,
+    ...(sort ? ['-S', sort] : []),
     ...(merge ? ['--merge-output-format', 'mp4'] : []),
+    ...refArgs,
     '-o',
     join(outDir, '%(title).120B.%(ext)s'),
     '--print',
@@ -212,6 +317,39 @@ async function ytDownload(id, url, folderName, subfolder, quality) {
     ...process.env,
     PATH: extraPath ? `${extraPath}:${process.env.PATH ?? ''}` : process.env.PATH,
   };
+
+  let outTemplate = join(outDir, '%(title).120B.%(ext)s');
+  try {
+    const { stdout: nameOut } = await execFileAsync(
+      ytdlp,
+      [
+        '--no-playlist',
+        '--no-warnings',
+        '--get-filename',
+        '-f',
+        format,
+        ...(sort ? ['-S', sort] : []),
+        ...(merge ? ['--merge-output-format', 'mp4'] : []),
+        ...refArgs,
+        '-o',
+        outTemplate,
+        url,
+      ],
+      { env },
+    );
+    const predicted = nameOut.trim().split(/\r?\n/)[0]?.trim();
+    if (predicted && (await exists(predicted))) {
+      const dot = predicted.lastIndexOf('.');
+      const ext = merge ? '.mp4' : dot >= 0 ? predicted.slice(dot) : '';
+      const base = dot >= 0 ? predicted.slice(0, dot) : predicted;
+      let n = 1;
+      while (await exists(`${base} (${n})${ext}`)) n++;
+      outTemplate = join(outDir, `%(title).120B (${n}).%(ext)s`);
+    }
+  } catch {
+    /* fallback to default template */
+  }
+  args[args.indexOf('-o') + 1] = outTemplate;
 
   const child = spawn(ytdlp, args, { env });
   if (typeof id === 'string' && id) activeYt.set(id, child);
@@ -240,7 +378,7 @@ async function ytDownload(id, url, folderName, subfolder, quality) {
         writeMessage({ type: 'yt-progress', id, downloaded, total, speed });
       } else if (line.startsWith('FLUX_DONE:')) {
         const filepath = line.slice('FLUX_DONE:'.length).trim();
-        if (filepath) {
+        if (filepath && !filepath.endsWith('.part')) {
           finished = true;
           cleanup();
           writeMessage({
@@ -315,6 +453,8 @@ async function handle(message) {
       await revealFile(found);
       return { ok: true, path: found };
     }
+    case 'yt-inspect':
+      return await ytInspect(message.url, message.referer);
     case 'yt-download':
       return await ytDownload(
         message.id,
@@ -322,6 +462,7 @@ async function handle(message) {
         message.folderName,
         message.subfolder,
         message.quality,
+        message.referer,
       );
     case 'yt-cancel': {
       const child = typeof message.id === 'string' ? activeYt.get(message.id) : undefined;

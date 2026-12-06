@@ -318,7 +318,10 @@ export async function runDownload(options: EngineOptions) {
     };
     if (resource.ranges && resource.size !== null) {
       // Bounded task descriptors: at most 32768 chunks even at safe integer offsets.
-      const chunkSize = Math.max(1024 * 1024, Math.ceil(resource.size / 32768));
+      const chunkSize =
+        resource.size <= 16 * 1024 * 1024
+          ? 1024 * 1024
+          : Math.min(16 * 1024 * 1024, Math.max(4 * 1024 * 1024, Math.ceil(resource.size / 32)));
       const pending = missingRanges(resource.size, job.segments, chunkSize);
       let next = 0;
       let serial = 0;

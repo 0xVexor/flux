@@ -276,32 +276,44 @@ const onRequestSeen = (details: chrome.webRequest.OnBeforeRequestDetails) => {
   }
   return undefined;
 };
-const tabMediaUrls = new Map<number, string[]>();
-function recordTabMedia(tabId: number, url: string, contentType: string) {
-  if (tabId < 0) return;
+const tabMediaUrls = new Map<number, { manifests: string[]; videos: string[] }>();
+const NOISE_MEDIA_RE =
+  /preview|trailer|thumb|sprite|teaser|bumper|preroll|midroll|vast|vmap|_sfw|init\.mp4|seg[-_]?\d|chunk[-_]?\d|frag[-_]?\d|[?&](range|bytestart|byteend|start)=/i;
+function recordTabMedia(tabId: number, url: string, contentType: string, contentLength: number) {
+  if (tabId < 0 || NOISE_MEDIA_RE.test(url)) return;
   const ct = contentType.toLowerCase();
   const isManifest =
     ct.includes('mpegurl') || ct.includes('dash+xml') || /\.(m3u8|mpd)(?:$|[?#])/i.test(url);
   const isVideoFile =
     (ct.startsWith('video/') && !ct.includes('mp2t')) || /\.(mp4|webm|mkv)(?:$|[?#])/i.test(url);
   if (!isManifest && !isVideoFile) return;
-  const list = tabMediaUrls.get(tabId) ?? [];
-  const next = list.filter((item) => item !== url);
+  if (!isManifest && contentLength > 0 && contentLength < 512 * 1024) return;
+  const entry = tabMediaUrls.get(tabId) ?? { manifests: [], videos: [] };
+  const bucket = isManifest ? entry.manifests : entry.videos;
+  const next = bucket.filter((item) => item !== url);
   next.push(url);
   if (next.length > 8) next.shift();
-  tabMediaUrls.set(tabId, next);
+  if (isManifest) entry.manifests = next;
+  else entry.videos = next;
+  tabMediaUrls.set(tabId, entry);
   while (tabMediaUrls.size > 32) tabMediaUrls.delete(tabMediaUrls.keys().next().value!);
 }
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabMediaUrls.delete(tabId);
 });
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) tabMediaUrls.delete(tabId);
+});
 const onHeadersSeen = (details: chrome.webRequest.OnHeadersReceivedDetails) => {
   if (details.statusCode >= 200 && details.statusCode < 300 && details.tabId >= 0) {
     const ct =
       details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-type')?.value ?? '';
+    const cl = Number(
+      details.responseHeaders?.find((h) => h.name.toLowerCase() === 'content-length')?.value ?? 0,
+    );
     try {
       validateUrl(details.url);
-      recordTabMedia(details.tabId, details.url, ct);
+      recordTabMedia(details.tabId, details.url, ct, Number.isFinite(cl) ? cl : 0);
     } catch {
       /* ignore non-public urls */
     }
@@ -392,11 +404,13 @@ function enqueue(url: string, filename?: string, hold = false, allowDuplicate = 
 /** The manager tab owns the engine; keep one open in the background without taking focus. */
 const managerUrl = () => chrome.runtime.getURL('manager.html');
 async function hasOffscreenEngine() {
+  if (!chrome.runtime.getContexts) return false;
   const contexts = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
   return contexts.length > 0;
 }
 /** Runs the engine in a hidden page so downloads continue without a manager tab. */
 async function startOffscreenEngine(handoff = false) {
+  if (!chrome.offscreen) throw new Error('Offscreen unavailable.');
   if (await hasOffscreenEngine()) return;
   await chrome.offscreen.createDocument({
     url: 'offscreen.html' + (handoff ? '?handoff=1' : ''),
@@ -677,7 +691,7 @@ function configureOffers() {
   configuring = configuring.catch(() => undefined).then(applyCaptureConfiguration);
   return configuring;
 }
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'flux-download',
@@ -688,6 +702,7 @@ chrome.runtime.onInstalled.addListener(() => {
     });
   });
   void configureOffers().catch((e) => console.error(safeError(e)));
+  if (details.reason === 'install') void openManager('#welcome').catch(() => undefined);
 });
 chrome.permissions.onAdded.addListener(() => {
   watchNotificationClicks();
@@ -1287,7 +1302,15 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
   if (message.type === 'tab-media-urls' && sender.tab?.id !== undefined) {
-    respond({ urls: tabMediaUrls.get(sender.tab.id) ?? [] });
+    const entry = tabMediaUrls.get(sender.tab.id);
+    const manifests = [...(entry?.manifests ?? [])].reverse();
+    const master = manifests.find((u) => /master|playlist|index/i.test(u));
+    const ordered = [
+      ...(master ? [master] : []),
+      ...manifests.filter((u) => u !== master),
+      ...(entry?.videos ?? []).slice().reverse(),
+    ];
+    respond({ urls: ordered });
     return;
   }
   if (
@@ -1298,9 +1321,17 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   ) {
     try {
       const parsed = validateUrl(message.url);
-      const path = parsed.pathname.toLowerCase();
-      const media = path.endsWith('.m3u8') ? 'hls' : path.endsWith('.mpd') ? 'dash' : '';
-      const hash = `#add=${encodeURIComponent(parsed.href)}${media ? `&media=${media}` : ''}`;
+      const lower = parsed.href.toLowerCase();
+      const media = lower.includes('.m3u8') ? 'hls' : lower.includes('.mpd') ? 'dash' : '';
+      let refParam = '';
+      if (typeof message.referer === 'string' && message.referer.length <= 2048) {
+        try {
+          refParam = `&ref=${encodeURIComponent(validateUrl(message.referer).href)}`;
+        } catch {
+          /* ignore invalid referer */
+        }
+      }
+      const hash = `#add=${encodeURIComponent(parsed.href)}${media ? `&media=${media}` : ''}${refParam}`;
       void openManager(hash).then(
         () => respond({ ok: true }),
         (error) => respond({ ok: false, error: safeError(error) }),
@@ -1546,6 +1577,33 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     );
     return true;
   }
+  if (message.type === 'native-helper-yt-inspect' && typeof message.url === 'string') {
+    void (async () => {
+      const parsed = validateUrl(message.url);
+      const permission = await chrome.permissions
+        .contains({ permissions: ['nativeMessaging'] })
+        .catch(() => false);
+      if (!permission || !chrome.runtime.sendNativeMessage)
+        return { ok: false, error: 'Companion Helper not connected.' };
+      let referer: string | undefined;
+      if (typeof message.referer === 'string') {
+        try {
+          referer = validateUrl(message.referer).href;
+        } catch {
+          /* ignore */
+        }
+      }
+      return await chrome.runtime.sendNativeMessage('com.flux.downloader', {
+        type: 'yt-inspect',
+        url: parsed.href,
+        referer,
+      });
+    })().then(
+      (result) => respond(result),
+      (error) => respond({ ok: false, error: safeError(error) }),
+    );
+    return true;
+  }
   if (message.type === 'native-helper-yt-download' && typeof message.url === 'string') {
     void (async () => {
       const parsed = validateUrl(message.url);
@@ -1561,10 +1619,18 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       const quality = typeof message.quality === 'string' ? message.quality : 'best';
       const subfolder = typeof message.subfolder === 'string' ? message.subfolder : undefined;
       const folderName = typeof message.folderName === 'string' ? message.folderName : undefined;
+      let referer: string | undefined;
+      if (typeof message.referer === 'string') {
+        try {
+          referer = validateUrl(message.referer).href;
+        } catch {
+          /* ignore */
+        }
+      }
       const job = createJob(
         {
           url: parsed.href,
-          filename: quality === 'audio' ? 'YouTube audio.m4a' : 'YouTube video.mp4',
+          filename: quality === 'audio' ? 'Audio.m4a' : 'Video.mp4',
           category: quality === 'audio' ? 'Audio' : 'Videos',
           saveSubfolder: subfolder,
         },
@@ -1667,6 +1733,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
         folderName,
         subfolder,
         quality,
+        referer,
       });
       return { ok: true, id: job.id };
     })().then(

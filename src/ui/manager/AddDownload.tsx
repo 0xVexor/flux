@@ -26,7 +26,7 @@ import {
 import { Modal } from '../components/Modal';
 import type { ManagerAPI } from '../../application/contracts';
 import { defaultSettings, type Category, type DownloadJob } from '../../domain/model';
-import { stateLabel } from '../components/format';
+import { bytes, stateLabel } from '../components/format';
 import '../ds.css';
 import { validateUrl } from '../../shared/security';
 import { sanitizeFilename } from '../../shared/files';
@@ -116,6 +116,7 @@ export function AddDownload({
   onClose,
   initialUrl = '',
   initialMedia,
+  initialReferer,
   initialFilename = '',
   embedded,
   duplicateOf,
@@ -124,6 +125,7 @@ export function AddDownload({
   onClose: () => void;
   initialUrl?: string;
   initialMedia?: 'hls' | 'dash';
+  initialReferer?: string;
   initialFilename?: string;
   /** Rendered inside the toolbar popup: no modal, no HLS review, and Cancel discards the capture. */
   embedded?: { onCancel: () => void };
@@ -149,6 +151,11 @@ export function AddDownload({
   const [dashReview, setDashReview] = useState<DashReview | null>(null);
   const [dashSelection, setDashSelection] = useState<DashSelection | undefined>();
   const [ytQuality, setYtQuality] = useState('best');
+  const [ytQualities, setYtQualities] = useState<
+    { value: string; label: string; size?: number | null }[] | null
+  >(null);
+  const [ytTitle, setYtTitle] = useState('');
+  const [ytChecking, setYtChecking] = useState(false);
   const [review, setReview] = useState<HlsReview | null>(null);
   const [variant, setVariant] = useState('');
   const [audioChoice, setAudioChoice] = useState('');
@@ -156,7 +163,78 @@ export function AddDownload({
   const [grant, setGrant] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(initialMedia ? 'advanced' : 'general');
   const [url, setUrl] = useState(initialUrl);
+  const [helperConnected, setHelperConnected] = useState(false);
+  const [helperChecked, setHelperChecked] = useState(false);
   const isYouTube = /(^|\.)(youtube\.com|youtu\.be)\//i.test(url);
+  const isStreamUrl =
+    kind === 'hls' || kind === 'dash' || /\.m3u8(?:$|[?#])|\.mpd(?:$|[?#])/i.test(url);
+  const useHelperVideo =
+    !embedded && (isYouTube || (helperConnected && (isStreamUrl || !!initialReferer)));
+  useEffect(() => {
+    if (!globalThis.chrome?.runtime?.id) {
+      setHelperChecked(true);
+      return;
+    }
+    void chrome.runtime
+      .sendMessage({ type: 'native-helper-status' })
+      .then((res: unknown) => {
+        const r = res as { connected?: boolean; ytdlp?: boolean } | null;
+        if (r?.connected && r?.ytdlp) {
+          inspection.current?.abort();
+          setHelperConnected(true);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => setHelperChecked(true));
+  }, []);
+  useEffect(() => {
+    if (
+      helperChecked &&
+      !embedded &&
+      !helperConnected &&
+      initialUrl &&
+      (initialMedia === 'hls' || initialMedia === 'dash')
+    ) {
+      void preview(initialUrl);
+    }
+    // Run built-in HLS/DASH inspection only after confirming helper is unavailable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [helperChecked]);
+  useEffect(() => {
+    setYtQualities(null);
+    setYtTitle('');
+    setYtQuality('best');
+    if (!useHelperVideo || !globalThis.chrome?.runtime?.id || !url.trim()) return;
+    let active = true;
+    setYtChecking(true);
+    void chrome.runtime
+      .sendMessage({
+        type: 'native-helper-yt-inspect',
+        url: url.trim(),
+        referer: initialReferer,
+      })
+      .then((reply: unknown) => {
+        if (!active || !reply || typeof reply !== 'object') return;
+        const r = reply as {
+          ok?: boolean;
+          resolvedUrl?: string;
+          title?: string;
+          options?: { value: string; label: string; size?: number | null }[];
+        };
+        if (r.ok) {
+          if (r.resolvedUrl && r.resolvedUrl !== url.trim()) setUrl(r.resolvedUrl);
+          if (Array.isArray(r.options) && r.options.length) setYtQualities(r.options);
+          if (r.title) setYtTitle(r.title);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setYtChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [url, useHelperVideo, initialReferer]);
   const [category, setCategory] = useState('');
   const [startNow, setStartNow] = useState(true);
   const [scheduled, setScheduled] = useState(false);
@@ -270,36 +348,6 @@ export function AddDownload({
     setError('');
     try {
       const link = String(form.get('url')).trim();
-      const isYouTube = (() => {
-        try {
-          const host = new URL(link).hostname;
-          return /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(host);
-        } catch {
-          return false;
-        }
-      })();
-      if (isYouTube && globalThis.chrome?.runtime?.id) {
-        const defaultCatFolder =
-          ytQuality === 'audio'
-            ? snapshot.settings.categoryFolders.Audio
-            : snapshot.settings.categoryFolders.Videos;
-        const reply = (await chrome.runtime.sendMessage({
-          type: 'native-helper-yt-download',
-          url: link,
-          quality: ytQuality,
-          folderName: snapshot.destination?.name,
-          subfolder:
-            folderValue(folderChoice, newFolder) ||
-            (snapshot.settings.saveByCategory ? defaultCatFolder : ''),
-        })) as { ok?: boolean; error?: string } | undefined;
-        if (!reply?.ok)
-          throw new Error(
-            reply?.error ||
-              'Connect the Companion Helper in Settings → Saving to download YouTube videos.',
-          );
-        onClose();
-        return;
-      }
       if (!embedded && !duplicateAcknowledged.current) {
         // Like a download manager, ask before starting the same file twice.
         const typedName = String(form.get('filename')).trim().toLowerCase();
@@ -318,30 +366,99 @@ export function AddDownload({
           return;
         }
       }
-      if (kind === 'hls' && (review?.kind !== 'media' || review.url !== validateUrl(link).href))
-        throw new Error('Review the selected HLS rendition before adding it.');
-      if (
-        kind === 'dash' &&
-        (!dashReview ||
-          dashReview.url !== validateUrl(link).href ||
-          JSON.stringify(dashReview.selection) !== JSON.stringify(dashSelection))
-      )
-        throw new Error('Review the selected DASH video and audio before adding it.');
+      if (useHelperVideo && globalThis.chrome?.runtime?.id) {
+        const defaultCatFolder =
+          ytQuality === 'audio'
+            ? snapshot.settings.categoryFolders.Audio
+            : snapshot.settings.categoryFolders.Videos;
+        const reply = (await chrome.runtime.sendMessage({
+          type: 'native-helper-yt-download',
+          url: link,
+          quality: ytQuality,
+          referer: initialReferer,
+          folderName: snapshot.destination?.name,
+          subfolder:
+            folderValue(folderChoice, newFolder) ||
+            (snapshot.settings.saveByCategory ? defaultCatFolder : ''),
+        })) as { ok?: boolean; error?: string } | undefined;
+        if (!reply?.ok)
+          throw new Error(
+            reply?.error ||
+              'Connect the Companion Helper in Settings → Saving to download this video.',
+          );
+        onClose();
+        return;
+      }
+      let activeUrl = link;
+      let activeReview = review;
+      let activeDashReview = dashReview;
+      let activeAudioLabel = audioLabel;
+      if (kind === 'hls') {
+        const normalized = validateUrl(activeUrl).href;
+        if (!activeReview || (activeReview.kind === 'media' && activeReview.url !== normalized)) {
+          activeReview = await manager.inspectHls(
+            activeUrl,
+            undefined,
+            undefined,
+            useBrowserCookies,
+          );
+        }
+        if (activeReview.kind === 'master') {
+          const chosenVariant = variant || activeReview.variants[0]?.url;
+          if (!chosenVariant) throw new Error('No playable HLS rendition found in this playlist.');
+          const first =
+            activeReview.variants.find((v) => v.url === chosenVariant) ?? activeReview.variants[0];
+          const choices = activeReview.audio.filter((item) => item.group === first?.audioGroup);
+          const selectedAudioObj =
+            choices.find((item) => item.url === audioChoice) ??
+            choices.find((item) => item.default) ??
+            choices[0];
+          if (selectedAudioObj) activeAudioLabel = audioName(selectedAudioObj);
+          activeReview = await manager.inspectHls(
+            chosenVariant,
+            undefined,
+            selectedAudioObj?.url || undefined,
+            useBrowserCookies,
+          );
+        }
+        if (activeReview.kind !== 'media')
+          throw new Error('Could not resolve the selected HLS rendition.');
+        activeUrl = activeReview.url;
+      }
+      if (kind === 'dash') {
+        const normalized = validateUrl(activeUrl).href;
+        if (
+          !activeDashReview ||
+          activeDashReview.url !== normalized ||
+          JSON.stringify(activeDashReview.selection) !== JSON.stringify(dashSelection)
+        ) {
+          activeDashReview = await manager.inspectDash(
+            activeUrl,
+            undefined,
+            dashSelection,
+            useBrowserCookies,
+          );
+          activeUrl = activeDashReview.url;
+        }
+      }
       if (scheduled && !form.get('schedule')) throw new Error('Choose a start time.');
       const connectionCount = split ? connections : 1;
       await manager.add({
-        url: link,
+        url: activeUrl,
         useBrowserCookies,
         media: kind === 'file' ? undefined : kind,
         recordingSeconds:
-          (kind === 'hls' && review?.kind === 'media' && review.live) ||
-          (kind === 'dash' && dashReview?.live)
+          (kind === 'hls' && activeReview?.kind === 'media' && activeReview.live) ||
+          (kind === 'dash' && activeDashReview?.live)
             ? Math.round(Number(recordingMinutes) * 60)
             : undefined,
-        dash: kind === 'dash' ? dashReview!.selection : undefined,
-        audioUrl: kind === 'hls' && review?.kind === 'media' ? review.audioUrl : undefined,
+        dash: kind === 'dash' ? activeDashReview!.selection : undefined,
+        audioUrl:
+          kind === 'hls' && activeReview?.kind === 'media' ? activeReview.audioUrl : undefined,
         audioLabel:
-          kind === 'hls' && review?.kind === 'media' && review.audioUrl ? audioLabel : undefined,
+          kind === 'hls' && activeReview?.kind === 'media' && activeReview.audioUrl
+            ? activeAudioLabel
+            : undefined,
         filename: String(form.get('filename')).trim() || undefined,
         expectedHash: String(form.get('hash')).trim() || undefined,
         priority: Number(form.get('priority')),
@@ -511,22 +628,27 @@ export function AddDownload({
                 </button>
               </div>
             )}
-            {/(^|\.)(youtube\.com|youtu\.be)\//i.test(url) && (
+            {useHelperVideo && (
               <div className="form-stack">
+                {ytTitle && <small className="muted">{ytTitle}</small>}
                 <label>
-                  Video quality
+                  {ytChecking ? 'Video quality (checking available…)' : 'Video quality'}
                   <Select
                     value={ytQuality}
                     onChange={(event) => setYtQuality(event.target.value)}
                     aria-label="Video quality"
                   >
-                    <option value="best">Best available (Auto)</option>
-                    <option value="2160">4K (2160p)</option>
-                    <option value="1440">1440p (QHD)</option>
-                    <option value="1080">1080p (Full HD)</option>
-                    <option value="720">720p (HD)</option>
-                    <option value="480">480p (SD)</option>
-                    <option value="360">360p</option>
+                    <option value="best">
+                      {ytChecking
+                        ? 'Best available (checking qualities…)'
+                        : 'Best available (Auto)'}
+                    </option>
+                    {(ytQualities ?? []).map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                        {opt.size ? ` · ~${bytes(opt.size)}` : ''}
+                      </option>
+                    ))}
                     <option value="audio">Audio only (M4A)</option>
                   </Select>
                 </label>
@@ -547,7 +669,7 @@ export function AddDownload({
             {essentials}
           </div>
         )}
-        {!isYouTube && (
+        {!useHelperVideo && (
           <Wrap>
             <div className="tabs" role="tablist" aria-label="Download options">
               {tabs.map(({ id, label, Icon }) => (
@@ -1125,7 +1247,7 @@ export function AddDownload({
           >
             Cancel
           </button>
-          {!isYouTube && (
+          {!useHelperVideo && (
             <button
               type="button"
               className="ds-btn is-outline"

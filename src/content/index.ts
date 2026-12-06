@@ -170,31 +170,39 @@ import { PAGE_CHUNK_BYTES, PAGE_FILE_LIMIT } from '../application/page-transfer'
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let hoverPill = false;
 
-  const findVideoUrl = (video: HTMLVideoElement): string | null => {
+  const noiseMediaRe =
+    /preview|trailer|thumb|sprite|teaser|bumper|preroll|midroll|vast|vmap|_sfw|init\.mp4|seg[-_]?\d|chunk[-_]?\d|frag[-_]?\d|[?&](range|bytestart|byteend|start)=/i;
+
+  const findDirectVideoUrl = (video: HTMLVideoElement): string | null => {
     if (
       /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(location.hostname) &&
       (location.pathname.startsWith('/watch') || location.pathname.startsWith('/shorts/'))
     )
       return location.href;
+    if (Number.isFinite(video.duration) && video.duration > 0 && video.duration < 8) return null;
     const direct = [video.currentSrc, video.src]
       .concat(Array.from(video.querySelectorAll('source')).map((s) => s.src))
-      .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u));
-    if (direct) return direct;
+      .find((u) => typeof u === 'string' && /^https?:\/\//i.test(u) && !noiseMediaRe.test(u));
+    return direct ?? null;
+  };
+
+  const findPerfMediaUrl = (): string | null => {
     try {
       const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      const manifests: string[] = [];
+      const videos: string[] = [];
       for (let i = entries.length - 1; i >= 0; i--) {
         const name = entries[i]?.name;
-        if (
-          typeof name === 'string' &&
-          /^https?:\/\//i.test(name) &&
-          /\.(m3u8|mpd|mp4|webm|mkv)(?:$|[?#])/i.test(name)
-        )
-          return name;
+        if (typeof name !== 'string' || !/^https?:\/\//i.test(name) || noiseMediaRe.test(name))
+          continue;
+        if (/\.(m3u8|mpd)(?:$|[?#])/i.test(name)) manifests.push(name);
+        else if (/\.(mp4|webm|mkv)(?:$|[?#])/i.test(name)) videos.push(name);
       }
+      const master = manifests.find((u) => /master|playlist|index/i.test(u));
+      return master ?? manifests[0] ?? videos[0] ?? null;
     } catch {
-      /* performance entries unavailable */
+      return null;
     }
-    return null;
   };
 
   const removeVideoBar = () => {
@@ -218,14 +226,15 @@ import { PAGE_CHUNK_BYTES, PAGE_FILE_LIMIT } from '../application/page-transfer'
   const showVideoBar = async (video: HTMLVideoElement) => {
     if (disposed || videoBarDismissed || !config?.videoBar) return;
     if (excludedHost(location.hostname, config.excludedHosts)) return;
-    let url = findVideoUrl(video);
+    let url = findDirectVideoUrl(video);
     if (!url) {
       const reply = (await send({ type: 'tab-media-urls' }).catch(() => null)) as {
         urls?: string[];
       } | null;
       const list = reply?.urls;
-      if (Array.isArray(list) && list.length) url = list[list.length - 1] ?? null;
+      if (Array.isArray(list) && list.length) url = list[0] ?? null;
     }
+    if (!url) url = findPerfMediaUrl();
     if (!url || disposed || videoBarDismissed) return;
     clearTimeout(hideTimer);
     if (activeVideo === video && videoHost) {
@@ -252,8 +261,20 @@ import { PAGE_CHUNK_BYTES, PAGE_FILE_LIMIT } from '../application/page-transfer'
     dlBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const current = findVideoUrl(video) ?? url;
-      void send({ type: 'open-video-download', url: current }).catch(() => undefined);
+      void (async () => {
+        let current = findDirectVideoUrl(video);
+        if (!current) {
+          const reply = (await send({ type: 'tab-media-urls' }).catch(() => null)) as {
+            urls?: string[];
+          } | null;
+          if (Array.isArray(reply?.urls) && reply.urls.length) current = reply.urls[0] ?? null;
+        }
+        await send({
+          type: 'open-video-download',
+          url: current ?? url,
+          referer: location.href,
+        });
+      })().catch(() => undefined);
     });
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';

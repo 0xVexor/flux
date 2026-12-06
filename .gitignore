@@ -52,3 +52,5 @@ desktop.ini
 native-host/flux-host.sh
 native-host/flux-host.bat
 native-host/com.flux.downloader.json
+dist-firefox
+dist-helper

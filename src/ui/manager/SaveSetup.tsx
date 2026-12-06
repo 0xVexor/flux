@@ -15,10 +15,15 @@ export function SaveSetup({
 }) {
   const settings = snapshot.settings;
   const [hidden, dismiss] = useDismissed('saving');
+  const supportsPicker =
+    typeof (globalThis as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
   // Flux writes files itself; without a chosen folder, finished downloads wait for one.
-  const blocked = settings.autoSave && !snapshot.destination;
+  const blocked = supportsPicker && settings.autoSave && !snapshot.destination;
   const needsAccess =
-    settings.autoSave && !!snapshot.destination && snapshot.destination.authorized === false;
+    supportsPicker &&
+    settings.autoSave &&
+    !!snapshot.destination &&
+    snapshot.destination.authorized === false;
   if (needsAccess)
     return (
       <section className="ds-alert is-warning is-spaced" aria-label="Automatic saving">
@@ -62,11 +67,7 @@ export function SaveSetup({
           >
             Turn on automatic saving
           </button>
-          <button
-            className="ds-icon-btn is-small"
-            aria-label="Dismiss banner"
-            onClick={dismiss}
-          >
+          <button className="ds-icon-btn is-small" aria-label="Dismiss banner" onClick={dismiss}>
             <X size={16} />
           </button>
         </div>
@@ -92,11 +93,7 @@ export function SaveSetup({
           >
             Choose a folder
           </button>
-          <button
-            className="ds-icon-btn is-small"
-            aria-label="Dismiss banner"
-            onClick={dismiss}
-          >
+          <button className="ds-icon-btn is-small" aria-label="Dismiss banner" onClick={dismiss}>
             <X size={16} />
           </button>
         </div>
