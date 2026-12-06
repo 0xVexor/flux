@@ -872,7 +872,10 @@ async function takeOverBlob(item: chrome.downloads.DownloadItem, settings: Setti
 chrome.downloads.onCreated.addListener((item) => {
   // Hold an in-flight transfer at once: small files on a fast network finish before the checks
   // below, which would leave Chrome's copy saved next to Flux's.
+  const isHelperInstaller =
+    item.url.includes('Flux-Helper-macOS.pkg') || item.url.includes('Flux-Helper-Windows.exe');
   const earlyHold =
+    !isHelperInstaller &&
     item.state === 'in_progress' &&
     !item.byExtensionId &&
     (item.url.startsWith('http://') || item.url.startsWith('https://'))
@@ -882,8 +885,9 @@ chrome.downloads.onCreated.addListener((item) => {
         )
       : Promise.resolve(false);
   void (async () => {
-    // Flux's own category saves are blob:chrome-extension:// downloads; never track them.
-    if (item.byExtensionId || item.url.startsWith(`blob:${ownOrigin}/`)) return;
+    // Flux's own category saves and helper installers never get intercepted.
+    if (isHelperInstaller || item.byExtensionId || item.url.startsWith(`blob:${ownOrigin}/`))
+      return;
     const settings = await repository.getSettings();
     if (!settings.interception) {
       console.info('[flux:capture] skipped: capture is off');

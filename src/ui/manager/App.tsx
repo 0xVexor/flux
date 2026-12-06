@@ -754,10 +754,17 @@ export function App() {
       setSelection(new Set());
     });
   const title = navigation.find((item) => item.id === view)?.label || view;
-  const showOnboarding =
-    !snapshot.settings.onboardingDone &&
-    (snapshot.jobs.length === 0 || location.hash.includes('welcome'));
-  if (showOnboarding) return <Onboarding snapshot={snapshot} manager={manager} run={run} />;
+  const [onboardingActive, setOnboardingActive] = useState(
+    () =>
+      !snapshot.settings.onboardingDone &&
+      (snapshot.jobs.length === 0 || location.hash.includes('welcome')),
+  );
+  useEffect(() => {
+    if (snapshot.settings.onboardingDone) setOnboardingActive(false);
+    else if (location.hash.includes('welcome')) setOnboardingActive(true);
+  }, [snapshot.settings.onboardingDone]);
+  if (onboardingActive && !snapshot.settings.onboardingDone)
+    return <Onboarding snapshot={snapshot} manager={manager} run={run} />;
   return (
     <div
       className="app-shell"
