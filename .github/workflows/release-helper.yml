@@ -20,3 +20,15 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist-helper/Flux-Helper-macOS.pkg
+
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/build-helper.mjs
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist-helper/Flux-Helper-Windows.exe

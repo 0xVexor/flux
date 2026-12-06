@@ -87,20 +87,11 @@ export function Onboarding({
   const isMac = typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac');
   const macPkgUrl =
     'https://github.com/0xVexor/flux/releases/latest/download/Flux-Helper-macOS.pkg';
+  const winExeUrl =
+    'https://github.com/0xVexor/flux/releases/latest/download/Flux-Helper-Windows.exe';
 
   const downloadInstaller = () => {
-    if (isMac) {
-      window.open(macPkgUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    const content = `@echo off\r\necho Run from the Flux project folder:\r\n${installCmd}\r\npause\r\n`;
-    const blob = new Blob([content], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'install-flux-helper.bat';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.open(isMac ? macPkgUrl : winExeUrl, '_blank', 'noopener,noreferrer');
   };
 
   const totalSteps = 4;
