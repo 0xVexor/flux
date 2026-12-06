@@ -125,3 +125,38 @@ if (!hasYtdlp) {
     /* best effort */
   }
 }
+
+// Download standalone ffmpeg.exe into bin/ if not already present on system.
+const ffmpegExe = join(binDir, 'ffmpeg.exe');
+let hasFfmpeg = false;
+try {
+  await access(ffmpegExe, constants.F_OK);
+  hasFfmpeg = true;
+} catch {
+  try {
+    await execFileAsync('where', ['ffmpeg']);
+    hasFfmpeg = true;
+  } catch {
+    /* not found */
+  }
+}
+if (!hasFfmpeg) {
+  try {
+    await mkdir(binDir, { recursive: true });
+    const zipPath = join(binDir, 'ffmpeg.zip');
+    const extractDir = join(binDir, 'ffmpeg-tmp');
+    const res = await fetch(
+      'https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip',
+    );
+    if (res.ok) {
+      await writeFile(zipPath, Buffer.from(await res.arrayBuffer()));
+      await execFileAsync('powershell', [
+        '-NoProfile',
+        '-Command',
+        `Expand-Archive -Path '${zipPath}' -DestinationPath '${extractDir}' -Force; Get-ChildItem -Path '${extractDir}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1 | Copy-Item -Destination '${ffmpegExe}' -Force; Remove-Item -Path '${zipPath}','${extractDir}' -Recurse -Force`,
+      ]);
+    }
+  } catch {
+    /* best effort */
+  }
+}

@@ -17,6 +17,7 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/build-helper.mjs
+      - run: test -s dist-helper/Flux-Helper-macOS.pkg
       - uses: softprops/action-gh-release@v2
         with:
           files: dist-helper/Flux-Helper-macOS.pkg
@@ -29,6 +30,7 @@ jobs:
         with:
           node-version: '22'
       - run: node scripts/build-helper.mjs
+      - run: powershell -NoProfile -Command "if (-not (Test-Path 'dist-helper/Flux-Helper-Windows.exe')) { exit 1 }"
       - uses: softprops/action-gh-release@v2
         with:
           files: dist-helper/Flux-Helper-Windows.exe
