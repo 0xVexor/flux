@@ -45,61 +45,65 @@ await writeFile(
 await chmod(wrapperPath, 0o755);
 
 if (userHome) {
-  const chromeBase = join(userHome, 'Library', 'Application Support', 'Google', 'Chrome');
+  const appSupport = join(userHome, 'Library', 'Application Support');
+  const chromiumBases = [
+    join(appSupport, 'Google', 'Chrome'),
+    join(appSupport, 'BraveSoftware', 'Brave-Browser'),
+    join(appSupport, 'Microsoft Edge'),
+    join(appSupport, 'Chromium'),
+  ];
   const origins = new Set();
-  try {
-    for (const entry of await readdir(chromeBase, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const prefPath = join(chromeBase, entry.name, 'Preferences');
-      try {
-        const data = JSON.parse(await readFile(prefPath, 'utf8'));
-        const settings = data?.extensions?.settings || {};
-        for (const [id, info] of Object.entries(settings)) {
-          const name = String(info?.manifest?.name || '');
-          if (name.includes('Flux') && /^[a-p]{32}$/.test(id)) {
-            origins.add(`chrome-extension://${id}/`);
+  for (const base of chromiumBases) {
+    try {
+      for (const entry of await readdir(base, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const prefPath = join(base, entry.name, 'Preferences');
+        try {
+          const data = JSON.parse(await readFile(prefPath, 'utf8'));
+          const settings = data?.extensions?.settings || {};
+          for (const [id, info] of Object.entries(settings)) {
+            const name = String(info?.manifest?.name || '');
+            if (name.includes('Flux') && /^[a-p]{32}$/.test(id)) {
+              origins.add(`chrome-extension://${id}/`);
+            }
           }
+        } catch {
+          /* ignore unreadable profile */
         }
-      } catch {
-        /* ignore unreadable profile */
       }
+    } catch {
+      /* browser not installed */
     }
-  } catch {
-    /* Chrome not installed */
   }
 
-  const chromeHosts = join(chromeBase, 'NativeMessagingHosts');
-  const firefoxHosts = join(
-    userHome,
-    'Library',
-    'Application Support',
-    'Mozilla',
-    'NativeMessagingHosts',
-  );
-  await mkdir(chromeHosts, { recursive: true }).catch(() => undefined);
+  for (const base of chromiumBases) {
+    const hostDir = join(base, 'NativeMessagingHosts');
+    await mkdir(hostDir, { recursive: true }).catch(() => undefined);
+    await own(hostDir);
+    if (origins.size > 0) {
+      const manifestPath = join(hostDir, `${HOST_NAME}.json`);
+      await writeFile(
+        manifestPath,
+        JSON.stringify(
+          {
+            name: HOST_NAME,
+            description: 'Flux optional companion helper',
+            path: wrapperPath,
+            type: 'stdio',
+            allowed_origins: [...origins],
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      await own(manifestPath);
+    }
+  }
+
+  const firefoxHosts = join(appSupport, 'Mozilla', 'NativeMessagingHosts');
   await mkdir(firefoxHosts, { recursive: true }).catch(() => undefined);
-  await own(chromeHosts);
   await own(firefoxHosts);
-
-  if (origins.size > 0) {
-    const chromeManifest = join(chromeHosts, `${HOST_NAME}.json`);
-    await writeFile(
-      chromeManifest,
-      JSON.stringify(
-        {
-          name: HOST_NAME,
-          description: 'Flux optional companion helper',
-          path: wrapperPath,
-          type: 'stdio',
-          allowed_origins: [...origins],
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    await own(chromeManifest);
-  }
 
   const firefoxManifest = join(firefoxHosts, `${HOST_NAME}.json`);
   await writeFile(

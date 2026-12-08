@@ -70,6 +70,9 @@ function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
 
   useEffect(() => {
     void check();
+    const onFocus = () => void check();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   const connect = () =>
@@ -119,7 +122,12 @@ function HelperStatus({ run }: { run: (fn: () => Promise<unknown>) => void }) {
         <div className="notice">
           <div className="folder-row">
             <span className="small muted">
-              Install the helper once, then click Check connection.
+              Install the helper once, then return here or click Check connection.
+              {isMac
+                ? ' (On macOS, right-click the .pkg → Open if prompted.)'
+                : isWin
+                  ? ' (On Windows SmartScreen, choose More info → Run anyway.)'
+                  : ''}
             </span>
             {(isMac || isWin) && (
               <button

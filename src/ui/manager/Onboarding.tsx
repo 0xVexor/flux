@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Copy,
   Download,
   FolderDown,
@@ -32,10 +33,14 @@ export function Onboarding({
   snapshot,
   manager,
   run,
+  error,
+  onClearError,
 }: {
   snapshot: Snapshot;
   manager: ManagerAPI;
   run: (fn: () => Promise<unknown>) => void;
+  error?: string;
+  onClearError?: () => void;
 }) {
   const { settings, destination } = snapshot;
   const supportsPicker =
@@ -54,6 +59,9 @@ export function Onboarding({
 
   useEffect(() => {
     void checkHelper();
+    const onFocus = () => void checkHelper();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   const hasFolder = !supportsPicker || !!destination;
@@ -141,6 +149,22 @@ export function Onboarding({
         </div>
 
         <div className="onboarding-stage">
+          {error && (
+            <div className="ds-notice is-error" role="alert" style={{ marginBottom: '12px' }}>
+              <CircleAlert size={16} aria-hidden="true" />
+              <span className="ds-notice-text">{error}</span>
+              {onClearError && (
+                <button
+                  type="button"
+                  className="ds-icon-btn is-small"
+                  aria-label="Dismiss error"
+                  onClick={onClearError}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </div>
+          )}
           {step === 0 && (
             <div className="onboarding-stage-body">
               <span className={`onboarding-stage-icon ${hasFolder ? 'is-done' : ''}`}>
@@ -235,6 +259,19 @@ export function Onboarding({
                         {helper?.permission ? 'Check connection' : 'Connect helper'}
                       </button>
                     </div>
+                    {helper?.permission && !helper.connected && (
+                      <span className="small muted">
+                        Permission granted, but the helper was not detected yet. Finish running the
+                        installer above, then click Check connection.
+                      </span>
+                    )}
+                    {(isMac || isWin) && (
+                      <span className="small muted">
+                        {isMac
+                          ? 'If macOS shows a security prompt, right-click the .pkg and choose Open.'
+                          : 'If Windows SmartScreen appears, choose More info → Run anyway.'}
+                      </span>
+                    )}
                   </div>
                   <details className="onboarding-helper-step">
                     <summary className="small muted" style={{ cursor: 'pointer' }}>

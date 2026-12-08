@@ -18,28 +18,43 @@ const wrapperBat = resolve(dir, 'flux-host.bat');
 await writeFile(wrapperBat, `@echo off\r\n"${nodeExe}" "${hostScript}" %*\r\n`, 'utf8');
 
 const localAppData = process.env.LOCALAPPDATA || '';
-const chromeUserData = join(localAppData, 'Google', 'Chrome', 'User Data');
+const chromiumBrowsers = [
+  {
+    userData: join(localAppData, 'Google', 'Chrome', 'User Data'),
+    regKey: `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`,
+  },
+  {
+    userData: join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data'),
+    regKey: `HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\${HOST_NAME}`,
+  },
+  {
+    userData: join(localAppData, 'Microsoft', 'Edge', 'User Data'),
+    regKey: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}`,
+  },
+];
 const origins = new Set();
 
-try {
-  for (const entry of await readdir(chromeUserData, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const prefPath = join(chromeUserData, entry.name, 'Preferences');
-    try {
-      const data = JSON.parse(await readFile(prefPath, 'utf8'));
-      const settings = data?.extensions?.settings || {};
-      for (const [id, info] of Object.entries(settings)) {
-        const name = String(info?.manifest?.name || '');
-        if (name.includes('Flux') && /^[a-p]{32}$/.test(id)) {
-          origins.add(`chrome-extension://${id}/`);
+for (const browser of chromiumBrowsers) {
+  try {
+    for (const entry of await readdir(browser.userData, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const prefPath = join(browser.userData, entry.name, 'Preferences');
+      try {
+        const data = JSON.parse(await readFile(prefPath, 'utf8'));
+        const settings = data?.extensions?.settings || {};
+        for (const [id, info] of Object.entries(settings)) {
+          const name = String(info?.manifest?.name || '');
+          if (name.includes('Flux') && /^[a-p]{32}$/.test(id)) {
+            origins.add(`chrome-extension://${id}/`);
+          }
         }
+      } catch {
+        /* ignore unreadable profile */
       }
-    } catch {
-      /* ignore unreadable profile */
     }
+  } catch {
+    /* browser not installed */
   }
-} catch {
-  /* Chrome not installed or no profiles */
 }
 
 if (origins.size > 0) {
@@ -59,16 +74,18 @@ if (origins.size > 0) {
     ),
     'utf8',
   );
-  await execFileAsync('reg', [
-    'add',
-    `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`,
-    '/ve',
-    '/t',
-    'REG_SZ',
-    '/d',
-    chromeManifest,
-    '/f',
-  ]);
+  for (const browser of chromiumBrowsers) {
+    await execFileAsync('reg', [
+      'add',
+      browser.regKey,
+      '/ve',
+      '/t',
+      'REG_SZ',
+      '/d',
+      chromeManifest,
+      '/f',
+    ]).catch(() => undefined);
+  }
 }
 
 const firefoxManifest = join(dir, `${HOST_NAME}.firefox.json`);

@@ -764,7 +764,15 @@ export function App() {
     else if (location.hash.includes('welcome')) setOnboardingActive(true);
   }, [snapshot.settings.onboardingDone]);
   if (onboardingActive && !snapshot.settings.onboardingDone)
-    return <Onboarding snapshot={snapshot} manager={manager} run={run} />;
+    return (
+      <Onboarding
+        snapshot={snapshot}
+        manager={manager}
+        run={run}
+        error={error}
+        onClearError={() => setError('')}
+      />
+    );
   return (
     <div
       className="app-shell"
