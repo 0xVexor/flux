@@ -109,8 +109,15 @@ export interface DownloadJob {
   savedDownloadId?: number | null;
   /** Exact path on disk when downloaded by the optional Companion Helper. */
   helperPath?: string | null;
-  /** True when the transfer is managed by the optional Companion Helper (yt-dlp). */
+  /** True when the transfer is managed by the optional Companion Helper. */
   helperJob?: boolean;
+  /** Persistent transfer options so paused/failed helper jobs can resume or retry. */
+  helperMeta?: {
+    quality?: string;
+    referer?: string;
+    folderName?: string;
+    outTemplate?: string;
+  };
   activeMs: number;
   permissionOrigin?: string | null;
   capturePending?: boolean;
@@ -168,6 +175,7 @@ export interface Settings {
   mode: 'auto' | 'manual';
   globalLimit: number;
   theme: 'dark' | 'light' | 'system';
+  language?: 'en' | 'fa';
   notifications: boolean;
   interception: boolean;
   videoBar: boolean;
@@ -211,6 +219,7 @@ export const defaultSettings: Settings = {
   mode: 'auto',
   globalLimit: 0,
   theme: 'light',
+  language: 'en',
   notifications: false,
   interception: false,
   videoBar: true,

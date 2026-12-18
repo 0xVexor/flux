@@ -54,3 +54,4 @@ native-host/flux-host.bat
 native-host/com.flux.downloader.json
 dist-firefox
 dist-helper
+dist-store

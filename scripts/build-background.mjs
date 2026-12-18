@@ -1,13 +1,18 @@
 import { build } from 'esbuild';
 import { writeFile, readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
+const outDir = process.env.FLUX_OUT_DIR || 'dist';
+const define = {
+  __FLUX_STORE_BUILD__: JSON.stringify(process.env.FLUX_STORE_BUILD === '1'),
+};
 await build({
   entryPoints: ['src/background/index.ts'],
-  outfile: 'dist/background.js',
+  outfile: `${outDir}/background.js`,
   bundle: true,
   format: 'esm',
   target: 'chrome120',
   minify: true,
+  define,
 });
 const licenses = await Promise.all(
   [
@@ -23,20 +28,21 @@ const licenses = await Promise.all(
       `${path.replace(/\/LICENSE$/, '')}\n${await readFile(`node_modules/${path}`, 'utf8')}`,
   ),
 );
-await writeFile('dist/THIRD_PARTY_NOTICES.txt', licenses.join('\n\n---\n\n'));
+await writeFile(`${outDir}/THIRD_PARTY_NOTICES.txt`, licenses.join('\n\n---\n\n'));
 await writeFile(
-  'dist/THIRD_PARTY_NOTICES.txt',
+  `${outDir}/THIRD_PARTY_NOTICES.txt`,
   '\n\n---\n\nmux.js 6.3.0 (Flux parser guards; see scripts/vendor-media.mjs)\n' +
     (await readFile('src/engine/media/vendor/mux-LICENSE.txt', 'utf8')),
   { flag: 'a' },
 );
 await build({
   entryPoints: ['src/content/index.ts'],
-  outfile: 'dist/content.js',
+  outfile: `${outDir}/content.js`,
   bundle: true,
   format: 'iife',
   target: 'chrome120',
   minify: true,
+  define,
 });
 function crc32(bytes) {
   let crc = 0xffffffff;
@@ -111,7 +117,7 @@ for (const size of [16, 48, 128]) {
   header[8] = 8;
   header[9] = 6;
   await writeFile(
-    `dist/icon${size}.png`,
+    `${outDir}/icon${size}.png`,
     Buffer.concat([
       Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
       chunk('IHDR', header),

@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-const root = 'dist';
+const root = process.env.FLUX_OUT_DIR || 'dist';
+const isStore = process.env.FLUX_STORE_BUILD === '1';
 const manifest = JSON.parse(await readFile(join(root, 'manifest.json'), 'utf8'));
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const fail = (message) => {
@@ -61,6 +62,8 @@ async function inspect(path) {
           fail(`Dynamic JavaScript execution in ${target}`);
         if (/(?:src|href)\s*=\s*["']https?:/i.test(source) && entry.name.endsWith('.html'))
           fail(`Remote HTML asset in ${target}`);
+        if (isStore && /\b(?:youtube\.com|youtu\.be|yt-dlp)\b/i.test(source))
+          fail(`Store package must not reference YouTube or yt-dlp (${target})`);
       }
     }
   }
@@ -80,5 +83,5 @@ for (const icon of Object.values(manifest.icons)) {
   if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') fail('Invalid PNG icon.');
 }
 console.log(
-  `Release audit passed: ${files} files, ${(bytes / 1024).toFixed(1)} KiB, MV3, optional hosts, local executable assets.`,
+  `Release audit passed (${root}${isStore ? ', store-clean' : ''}): ${files} files, ${(bytes / 1024).toFixed(1)} KiB, MV3, optional hosts, local executable assets.`,
 );
