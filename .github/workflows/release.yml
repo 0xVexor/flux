@@ -1,0 +1,97 @@
+name: Release Flux
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: node scripts/release.mjs
+      - run: test -s releases/flux-*.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: |
+            releases/flux-*.zip
+            releases/flux-*.zip.sha256
+
+  macos-pkg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/build-helper.mjs
+      - run: test -s dist-helper/Flux-Helper-macOS.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-macos
+          path: dist-helper/Flux-Helper-macOS.pkg
+
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/build-helper.mjs
+      - run: powershell -NoProfile -Command "if (-not (Test-Path 'dist-helper/Flux-Helper-Windows.exe')) { exit 1 }"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-windows
+          path: dist-helper/Flux-Helper-Windows.exe
+
+  publish:
+    needs: [extension, macos-pkg, windows-exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VERSION="$(node -p "require('./package.json').version")"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List release assets
+        run: ls -la release-assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          make_latest: 'true'
+          files: |
+            release-assets/flux-*.zip
+            release-assets/flux-*.zip.sha256
+            release-assets/Flux-Helper-macOS.pkg
+            release-assets/Flux-Helper-Windows.exe
