@@ -253,7 +253,9 @@ function JobCard({
                   job.error ||
                   job.note ||
                   (job.exported
-                    ? 'Saved to your device'
+                    ? job.savedPath?.length
+                      ? `Saved to ${job.savedPath.join(' / ')}`
+                      : 'Saved to your device'
                     : job.state === 'ASSEMBLING'
                       ? 'Verified locally · save to your device'
                       : `${percent(job).toFixed(1)}% transferred`)}

@@ -11,16 +11,15 @@ import {
 } from '../domain/model';
 import { transition } from '../domain/state';
 import { Repository } from '../storage/repository';
+import { FileHandleTarget, FolderTarget, type SaveSession } from '../storage/save-target';
 import { cleanupOrphans, partialFile, removePartial } from '../storage/opfs';
 import type { WorkerEvent } from '../messaging/protocol';
 import { completeBytes } from '../engine/segmentation/ranges';
 import {
   categoryFolderName,
   categoryOf,
-  clampFilename,
   folderLabel,
   folderSegments,
-  numberedFilename,
   sanitizeFilename,
 } from '../shared/files';
 import { originPattern, safeError, trustedSender, validateUrl } from '../shared/security';
@@ -1349,14 +1348,9 @@ class Manager implements ManagerAPI {
     if (!picker)
       throw new Error('Save As requires Chrome desktop with File System Access support.');
     const handle = await picker({ suggestedName: job.filename });
-    await this.writeExport(id, handle, job);
+    await this.writeExport(id, await new FileHandleTarget(handle).begin([], job.filename), job);
   }
-  private async writeExport(
-    id: string,
-    handle: FileSystemFileHandle,
-    job: DownloadJob,
-    location = '',
-  ) {
+  private async writeExport(id: string, session: SaveSession, job: DownloadJob) {
     if (
       this.job(id) !== job ||
       !job.sha256 ||
@@ -1365,7 +1359,6 @@ class Manager implements ManagerAPI {
       throw new Error('This download changed while the save dialog was open. Open Save again.');
     if (job.state === 'COMPLETED') job.state = 'ASSEMBLING';
     transition(job, 'EXPORTING');
-    let writable: FileSystemWritableFileStream | null = null;
     let destinationCommitted = false;
     try {
       await this.persist(job);
@@ -1384,13 +1377,12 @@ class Manager implements ManagerAPI {
               );
           },
         });
-        writable = await handle.createWritable();
-        await file.stream().pipeThrough(verify).pipeTo(writable);
+        await session.write(file.stream().pipeThrough(verify));
       });
-      writable = null;
       destinationCommitted = true;
       transition(job, 'COMPLETED');
       job.savedDownloadId = null;
+      job.savedPath = session.path;
       job.exported = true;
       job.exportedAt = Date.now();
       job.error = null;
@@ -1404,10 +1396,13 @@ class Manager implements ManagerAPI {
         );
       }
       await this.persist(job);
-      this.announce({ kind: 'saved', filename: job.filename, folder: location });
+      this.announce({
+        kind: 'saved',
+        filename: job.filename,
+        folder: session.path.slice(0, -1).join('/'),
+      });
     } catch (error) {
-      const unfinished = writable as FileSystemWritableFileStream | null;
-      if (unfinished) await unfinished.abort().catch(() => undefined);
+      await session.abort();
       if (destinationCommitted) {
         job.error =
           'File saved successfully, but history could not be updated. ' + safeError(error);
@@ -1544,39 +1539,15 @@ class Manager implements ManagerAPI {
   private async saveToDestination(id: string, job: DownloadJob) {
     const settings = this.snapshot.settings;
     if (!this.directory) throw new Error('Choose a download folder in Settings first.');
-    let directory = this.directory;
-    // A drive root has no usable name, so it is left out of the shown location.
-    const shown = [this.directory.name];
     // A folder chosen for this one download replaces the category folder.
-    const parts = job.saveSubfolder
+    const folders = job.saveSubfolder
       ? folderSegments(job.saveSubfolder)
       : settings.saveByCategory
         ? categoryFolderName(job.category, settings).split('/')
         : [];
-    for (const part of parts) {
-      directory = await directory.getDirectoryHandle(part, { create: true });
-      shown.push(part);
-    }
-    // Older jobs may hold a name that is short in characters but too long in bytes.
-    let filename = clampFilename(job.filename, 200);
-    for (let collision = 0; collision < 10000; collision++) {
-      try {
-        await directory.getFileHandle(filename);
-        filename = numberedFilename(job.filename, collision + 1);
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'NotFoundError') break;
-        throw error;
-      }
-      if (collision === 9999) throw new Error('Too many files share this filename. Use Save As.');
-    }
+    const session = await new FolderTarget(this.directory).begin(folders, job.filename);
     if (!this.snapshot.jobs.includes(job) || job.state !== 'ASSEMBLING') return;
-    const handle = await directory.getFileHandle(filename, { create: true });
-    await this.writeExport(
-      id,
-      handle,
-      job,
-      shown.filter((part) => part && part !== '/' && part !== '\\').join('/'),
-    );
+    await this.writeExport(id, session, job);
   }
   /** Turns automatic saving on or off from the main page. */
   async setAutoSave(enabled: boolean) {

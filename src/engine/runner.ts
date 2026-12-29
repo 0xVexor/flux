@@ -73,6 +73,7 @@ export async function runDownload(options: EngineOptions) {
   const { job, settings, store, signal, checkpoint, progress } = options;
   job.sha256 = null;
   job.stagedRemoved = false;
+  job.savedPath = undefined;
   const fetcher = options.fetcher ?? fetch;
   await store.open(job.id);
   const started = performance.now();

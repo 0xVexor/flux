@@ -1157,6 +1157,8 @@ describe('manager coordination and export', () => {
       expect(entered).toEqual(['General']);
       expect(download).not.toHaveBeenCalled();
       expect(manager.getSnapshot().jobs[0]?.stagedRemoved).toBe(true);
+      // The list and the details say where the file went, folder by folder.
+      expect(manager.getSnapshot().jobs[0]?.savedPath).toEqual(['Saves', 'General', job.filename]);
       await expect(manager.exportFile(job.id)).rejects.toThrow(/temporary copy was deleted/);
       expect(sendMessage).toHaveBeenCalledWith(
         expect.objectContaining({

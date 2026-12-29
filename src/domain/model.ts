@@ -105,6 +105,8 @@ export interface DownloadJob {
   exportedAt: number | null;
   /** The temporary verified copy was deleted after saving, so the file cannot be saved again. */
   stagedRemoved?: boolean;
+  /** Where the file was saved: the download folder, any folders inside it, then the file name. */
+  savedPath?: string[];
   /** Chrome download id of the automatic save into the Downloads folder. */
   savedDownloadId?: number | null;
   /** Exact path on disk when downloaded by the optional Companion Helper. */

@@ -1,6 +1,8 @@
 import { useId, useState, type FormEvent } from 'react';
 import { Select } from '../components/Select';
 import {
+  Check,
+  Copy,
   ExternalLink,
   Save,
   Download,
@@ -22,6 +24,30 @@ import { Modal } from '../components/Modal';
 import { bytes, eta, hostname, percent, stateLabel } from '../components/format';
 import { retryPolicy } from '../../domain/retry';
 import { StartChoice, type StartMode } from './StartChoice';
+/** Where Flux saved the file, with a button that copies it. */
+function SavedLocation({ path }: { path: string[] }) {
+  const [copied, setCopied] = useState(false);
+  const text = path.join('/');
+  return (
+    <span className="saved-location">
+      Saved to <strong title={text}>{path.join(' / ')}</strong>
+      <button
+        type="button"
+        className="ds-icon-btn is-small"
+        aria-label="Copy the saved location"
+        title="Copy"
+        onClick={() => {
+          void navigator.clipboard.writeText(text).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+      >
+        {copied ? <Check size={16} /> : <Copy size={16} />}
+      </button>
+    </span>
+  );
+}
 type DetailTab = 'overview' | 'settings' | 'connections' | 'timeline';
 const detailTabs: { id: DetailTab; label: string; Icon: LucideIcon }[] = [
   { id: 'overview', label: 'Overview', Icon: Info },
@@ -284,6 +310,7 @@ export function Details({
             <span>
               Export <strong>{job.exported ? 'Saved to file' : 'Pending'}</strong>
             </span>
+            {job.exported && job.savedPath?.length ? <SavedLocation path={job.savedPath} /> : null}
           </div>
           {job.sha256 && (
             <label>

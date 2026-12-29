@@ -647,3 +647,16 @@
 .settings-view .folder-names[open] {
   padding-bottom: var(--ds-space-4);
 }
+
+/*
+ * The settings page is a flex column that may be shorter than its content, so its sections
+ * must never shrink below it. Without this, an older "min-height: 0" let the storage card
+ * collapse around its heading while the text and buttons spilled out beneath it.
+ */
+.settings-view > *,
+.settings-view .storage-settings {
+  flex-shrink: 0;
+}
+.settings-view .storage-settings {
+  min-height: auto;
+}

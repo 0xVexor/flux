@@ -545,3 +545,18 @@ a:focus-visible {
 .ds-datepicker-panel.is-floating::-webkit-scrollbar {
   display: none;
 }
+
+/* A saved location: the path, then a small copy button. */
+.saved-location {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ds-space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+.saved-location strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: plaintext;
+}
