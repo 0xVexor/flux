@@ -17,6 +17,7 @@ if (process.platform === 'darwin') {
 
   await cp(process.execPath, join(installTarget, 'node'));
   await cp('native-host/flux-host.mjs', join(installTarget, 'flux-host.mjs'));
+  await cp('native-host/discover-origins.mjs', join(installTarget, 'discover-origins.mjs'));
   await cp('native-host/install.mjs', join(installTarget, 'install.mjs'));
   await cp('native-host/postinstall-mac.mjs', join(installTarget, 'postinstall-mac.mjs'));
   await chmod(join(installTarget, 'node'), 0o755);
@@ -54,6 +55,7 @@ exit 0
   await mkdir(stage, { recursive: true });
   await cp(process.execPath, join(stage, 'node.exe'));
   await cp('native-host/flux-host.mjs', join(stage, 'flux-host.mjs'));
+  await cp('native-host/discover-origins.mjs', join(stage, 'discover-origins.mjs'));
   await cp('native-host/setup-win.mjs', join(stage, 'setup-win.mjs'));
 
   const issPath = resolve(outDir, 'flux-helper.iss');

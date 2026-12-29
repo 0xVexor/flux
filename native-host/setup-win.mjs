@@ -2,11 +2,12 @@
  * Windows installer post-install script executed by bundled node.exe.
  * Registers Chrome & Firefox Native Messaging Hosts and fetches yt-dlp.exe if missing.
  */
-import { access, constants, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { access, constants, mkdir, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { discoverChromiumOrigins, mergeAllowedOrigins } from './discover-origins.mjs';
 
 const execFileAsync = promisify(execFile);
 const HOST_NAME = 'com.flux.downloader';
@@ -31,34 +32,16 @@ const chromiumBrowsers = [
     userData: join(localAppData, 'Microsoft', 'Edge', 'User Data'),
     regKey: `HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\${HOST_NAME}`,
   },
+  {
+    userData: join(localAppData, 'Chromium', 'User Data'),
+    regKey: `HKCU\\Software\\Chromium\\NativeMessagingHosts\\${HOST_NAME}`,
+  },
 ];
-const origins = new Set();
-
-for (const browser of chromiumBrowsers) {
-  try {
-    for (const entry of await readdir(browser.userData, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const prefPath = join(browser.userData, entry.name, 'Preferences');
-      try {
-        const data = JSON.parse(await readFile(prefPath, 'utf8'));
-        const settings = data?.extensions?.settings || {};
-        for (const [id, info] of Object.entries(settings)) {
-          const name = String(info?.manifest?.name || '');
-          if (name.includes('Flux') && /^[a-p]{32}$/.test(id)) {
-            origins.add(`chrome-extension://${id}/`);
-          }
-        }
-      } catch {
-        /* ignore unreadable profile */
-      }
-    }
-  } catch {
-    /* browser not installed */
-  }
-}
+const chromeManifest = join(dir, `${HOST_NAME}.chrome.json`);
+const discovered = await discoverChromiumOrigins(chromiumBrowsers.map((b) => b.userData));
+const origins = await mergeAllowedOrigins(chromeManifest, discovered);
 
 if (origins.size > 0) {
-  const chromeManifest = join(dir, `${HOST_NAME}.chrome.json`);
   await writeFile(
     chromeManifest,
     JSON.stringify(
