@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Flux — Download Manager",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwEhuVp/6+aYtmpgk7fn3fA7niys77i0nAaoiVl/FJd8jAkTgXRfECt0sTdm8evYRFpjslXCNRF2Q9D6FzFSICsKKog7YDcOKTTRsQOTPLn+KIio64zN9Ss8+gI39fXnh3n1Lxaw9VxhKR5e6v7J1XNzMoeZOcryodbcNB9TCANUYx6QR8OFypSr3DGHJlI04vVJfakqBYYZlG/3345tbwLV6aVJIsE3xOQv53suhRBMMJZzlHpEXqH/HS+6me41d9bJCsf1US5m6vdCa+p4Hs9n8+tc/zCgvJK6D4V++hqH5hMkdGN7ptZ2W5d5rM2d9KNsp9JOL4e9gNJ9nTKayLwIDAQAB",
   "version": "1.0.0",
-  "version_name": "1.0.0-rc.10",
+  "version_name": "1.0.0-rc.11",
   "minimum_chrome_version": "120",
   "description": "Local, resumable downloads with verified parallel ranges. Keep the manager open during transfers.",
   "permissions": [

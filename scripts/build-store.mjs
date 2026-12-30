@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 
 const outDir = 'dist-store';
 await rm(outDir, { recursive: true, force: true });
@@ -22,8 +22,12 @@ function run(cmd, args) {
   });
 }
 
-const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-await run(npx, ['tsc', '--noEmit']);
-await run(npx, ['vite', 'build']);
+await run(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit']);
+await run(process.execPath, ['node_modules/vite/bin/vite.js', 'build']);
+// Chrome Web Store assigns/manages its own key; strip the fixed self-hosted key.
+const manifestPath = `${outDir}/manifest.json`;
+const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+delete manifest.key;
+await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 await run(process.execPath, ['scripts/build-background.mjs']);
 await run(process.execPath, ['scripts/verify-package.mjs']);

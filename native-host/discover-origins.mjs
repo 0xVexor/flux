@@ -8,6 +8,8 @@ import { isAbsolute, join } from 'node:path';
 
 export const EXT_ID_RE = /^[a-p]{32}$/;
 export const ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}\/$/;
+export const FIXED_EXTENSION_ID = 'naojjhhlocgbkbdkpkfljheahdcebhdi';
+export const FIXED_ORIGINS = [`chrome-extension://${FIXED_EXTENSION_ID}/`];
 const FLUX_NAME_RE = /\bflux\b/i;
 
 export async function isFluxExtension(info, profileDir) {
@@ -25,7 +27,7 @@ export async function isFluxExtension(info, profileDir) {
 }
 
 export async function discoverChromiumOrigins(userDataDirs) {
-  const origins = new Set();
+  const origins = new Set(FIXED_ORIGINS);
   for (const userData of userDataDirs) {
     try {
       for (const entry of await readdir(userData, { withFileTypes: true })) {

@@ -14,6 +14,7 @@ if (
 )
   fail('Package and manifest versions must agree.');
 if (manifest.host_permissions?.length) fail('Release must not pregrant remote host access.');
+if (isStore && manifest.key) fail('Store package must not include a self-hosted manifest key.');
 if (manifest.externally_connectable || manifest.web_accessible_resources)
   fail('Unexpected external extension entrypoint.');
 const allowed = new Set([

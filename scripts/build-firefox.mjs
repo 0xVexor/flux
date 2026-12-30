@@ -6,6 +6,7 @@ await mkdir(outDir, { recursive: true });
 await cp('dist', outDir, { recursive: true });
 
 const manifest = JSON.parse(await readFile(`${outDir}/manifest.json`, 'utf8'));
+delete manifest.key;
 manifest.permissions = (manifest.permissions ?? []).filter(
   (p) => p !== 'offscreen' && p !== 'unlimitedStorage',
 );
