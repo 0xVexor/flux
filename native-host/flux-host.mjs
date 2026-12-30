@@ -3,7 +3,19 @@
  * Flux optional Native Messaging Host.
  * Speaks Chrome's 4-byte length-prefixed JSON protocol over stdin/stdout.
  */
-import { access, chmod, constants, mkdir, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  constants,
+  link,
+  mkdir,
+  open,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
@@ -14,9 +26,11 @@ const execFileAsync = promisify(execFile);
 const hostDir = dirname(fileURLToPath(import.meta.url));
 const VERSION = '1.2.0';
 const MAX_MESSAGE_BYTES = 1024 * 1024;
+const MAX_SAVE_CHUNK_BYTES = 512 * 1024;
 const activeYt = new Map();
 const pausedYt = new Set();
 const canceledYt = new Set();
+const activeSaves = new Map();
 
 function hostEnv() {
   const extraPath =
@@ -594,6 +608,122 @@ async function ytDownload(id, url, folderName, subfolder, quality, referer, resu
   return { ok: true, started: true, id, outTemplate: basename(outTemplate) };
 }
 
+function sanitizeSaveFilename(input) {
+  const raw = typeof input === 'string' ? input : 'download';
+  let name = raw
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*\u202a-\u202e\u2066-\u2069]/g, '_')
+    .replace(/^[. ]+|[. ]+$/g, '');
+  if (!name) name = 'download';
+  if (Buffer.byteLength(name, 'utf8') > 200) {
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 && Buffer.byteLength(name.slice(dot), 'utf8') <= 24 ? name.slice(dot) : '';
+    const room = 200 - Buffer.byteLength(ext, 'utf8');
+    let stem = '';
+    for (const ch of name.slice(0, ext ? dot : name.length)) {
+      if (Buffer.byteLength(stem + ch, 'utf8') > room) break;
+      stem += ch;
+    }
+    name = (stem.replace(/[. ]+$/g, '') || 'download') + ext;
+  }
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(name)) name = `_${name}`;
+  return name;
+}
+
+function numberedSaveFilename(filename, n) {
+  const clean = sanitizeSaveFilename(filename);
+  const dot = clean.lastIndexOf('.');
+  const ext = dot > 0 && Buffer.byteLength(clean.slice(dot), 'utf8') <= 24 ? clean.slice(dot) : '';
+  const suffix = ` (${n})`;
+  const room = 200 - Buffer.byteLength(suffix, 'utf8') - Buffer.byteLength(ext, 'utf8');
+  let stem = '';
+  for (const ch of clean.slice(0, ext ? dot : clean.length)) {
+    if (Buffer.byteLength(stem + ch, 'utf8') > room) break;
+    stem += ch;
+  }
+  return (stem.replace(/[. ]+$/g, '') || 'download') + suffix + ext;
+}
+
+async function saveBegin(id, folderName, subfolders, filename) {
+  if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Invalid save id.');
+  if (activeSaves.has(id)) throw new Error('Save session already exists.');
+  const sub = Array.isArray(subfolders) ? subfolders.join('/') : subfolders;
+  const dir = await resolveKnownFolder(folderName, sub);
+  const cleanName = sanitizeSaveFilename(filename);
+  const tempName = `.flux-${randomBytes(8).toString('hex')}.part`;
+  const tempPath = join(dir, tempName);
+  const handle = await open(tempPath, 'wx');
+  activeSaves.set(id, { handle, tempPath, dir, filename: cleanName, closed: false });
+  return { ok: true, id, dir, filename: cleanName };
+}
+
+async function saveChunk(id, data) {
+  const session = typeof id === 'string' ? activeSaves.get(id) : undefined;
+  if (!session || session.closed) throw new Error('Save session not found.');
+  if (typeof data !== 'string') throw new Error('Invalid chunk data.');
+  const buf = Buffer.from(data, 'base64');
+  if (buf.length > MAX_SAVE_CHUNK_BYTES) throw new Error('Save chunk too large.');
+  let offset = 0;
+  while (offset < buf.length) {
+    const { bytesWritten } = await session.handle.write(buf, offset, buf.length - offset);
+    if (bytesWritten <= 0) throw new Error('Short write to destination.');
+    offset += bytesWritten;
+  }
+  return { ok: true, id };
+}
+
+async function saveCommit(id) {
+  const session = typeof id === 'string' ? activeSaves.get(id) : undefined;
+  if (!session) throw new Error('Save session not found.');
+  activeSaves.delete(id);
+  if (!session.closed) {
+    session.closed = true;
+    await session.handle.close();
+  }
+  try {
+    let finalName = session.filename;
+    let finalPath = join(session.dir, finalName);
+    for (let taken = 0; taken < 10000; taken++) {
+      finalName = taken === 0 ? session.filename : numberedSaveFilename(session.filename, taken);
+      finalPath = join(session.dir, finalName);
+      try {
+        await link(session.tempPath, finalPath);
+        await unlink(session.tempPath).catch(() => undefined);
+        return { ok: true, id, path: finalPath, filename: finalName, folder: session.dir };
+      } catch (error) {
+        if (error && error.code === 'EEXIST') continue;
+        // Fallback for filesystems without hard links (e.g. FAT32/exFAT): check then rename.
+        if (error && ['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes(error.code)) {
+          if (await exists(finalPath)) continue;
+          await rename(session.tempPath, finalPath);
+          return { ok: true, id, path: finalPath, filename: finalName, folder: session.dir };
+        }
+        throw error;
+      }
+    }
+    throw new Error('Too many files share this filename. Use Save As.');
+  } catch (error) {
+    await unlink(session.tempPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function saveAbort(id) {
+  const session = typeof id === 'string' ? activeSaves.get(id) : undefined;
+  if (!session) return { ok: true, id };
+  activeSaves.delete(id);
+  if (!session.closed) {
+    session.closed = true;
+    await session.handle.close().catch(() => undefined);
+  }
+  await unlink(session.tempPath).catch(() => undefined);
+  return { ok: true, id };
+}
+
+async function abortAllSaves() {
+  await Promise.all([...activeSaves.keys()].map((id) => saveAbort(id)));
+}
+
 async function handle(message) {
   if (!message || typeof message !== 'object') return { ok: false, error: 'Invalid request.' };
   switch (message.type) {
@@ -630,6 +760,14 @@ async function handle(message) {
       await revealFile(found);
       return { ok: true, path: found };
     }
+    case 'save-begin':
+      return await saveBegin(message.id, message.folderName, message.subfolders, message.filename);
+    case 'save-chunk':
+      return await saveChunk(message.id, message.data);
+    case 'save-commit':
+      return await saveCommit(message.id);
+    case 'save-abort':
+      return await saveAbort(message.id);
     case 'yt-inspect':
       return await ytInspect(message.url, message.referer, !!message.playlist);
     case 'yt-download':
@@ -668,6 +806,7 @@ async function handle(message) {
 }
 
 let buffer = Buffer.alloc(0);
+let saveQueue = Promise.resolve();
 process.stdin.on('data', (chunk) => {
   buffer = Buffer.concat([buffer, chunk]);
   while (buffer.length >= 4) {
@@ -679,16 +818,47 @@ process.stdin.on('data', (chunk) => {
     if (buffer.length < 4 + length) break;
     const raw = buffer.subarray(4, 4 + length).toString('utf8');
     buffer = buffer.subarray(4 + length);
-    void (async () => {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      writeMessage({
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      continue;
+    }
+    const isSaveCmd =
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.type === 'string' &&
+      parsed.type.startsWith('save-');
+    const run = async () => {
       try {
-        const msg = JSON.parse(raw);
-        writeMessage(await handle(msg));
+        const reply = await handle(parsed);
+        writeMessage(
+          isSaveCmd && typeof parsed.id === 'string' && reply && reply.id === undefined
+            ? { ...reply, id: parsed.id }
+            : reply,
+        );
       } catch (error) {
         writeMessage({
           ok: false,
+          ...(isSaveCmd && typeof parsed.id === 'string' ? { id: parsed.id } : {}),
           error: error instanceof Error ? error.message : String(error),
         });
       }
-    })();
+    };
+    if (isSaveCmd) {
+      saveQueue = saveQueue.then(run, run);
+    } else {
+      void run();
+    }
   }
+});
+process.stdin.on('end', () => {
+  saveQueue = saveQueue.then(abortAllSaves, abortAllSaves);
+});
+process.stdin.on('close', () => {
+  void abortAllSaves();
 });

@@ -1,5 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { FileHandleTarget, FolderTarget } from '../../src/storage/save-target';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  FileHandleTarget,
+  FolderTarget,
+  NativeHelperTarget,
+  type NativePort,
+} from '../../src/storage/save-target';
 
 /** A tiny in-memory folder with the parts of the File System Access API the target uses. */
 class FakeFile {
@@ -127,5 +137,112 @@ describe('saving with the Save As dialog', () => {
     expect(session.path).toEqual(['chosen.bin']);
     await session.write(stream([9]));
     expect(file.chunks.flatMap((chunk) => [...chunk])).toEqual([9]);
+  });
+});
+
+const tempHomes: string[] = [];
+afterEach(async () => {
+  while (tempHomes.length) {
+    await rm(tempHomes.pop()!, { recursive: true, force: true });
+  }
+});
+
+function spawnHostPort(home: string): NativePort {
+  const hostPath = fileURLToPath(new URL('../../native-host/flux-host.mjs', import.meta.url));
+  const child = spawn(process.execPath, [hostPath], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const messageListeners: Array<(msg: Record<string, unknown>) => void> = [];
+  const disconnectListeners: Array<() => void> = [];
+  let buffer = Buffer.alloc(0);
+  child.stdout.on('data', (chunk: Buffer) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 4) {
+      const length = buffer.readUInt32LE(0);
+      if (buffer.length < 4 + length) break;
+      const json = buffer.subarray(4, 4 + length).toString('utf8');
+      buffer = buffer.subarray(4 + length);
+      const parsed = JSON.parse(json) as Record<string, unknown>;
+      for (const listener of messageListeners) listener(parsed);
+    }
+  });
+  child.on('close', () => {
+    for (const listener of disconnectListeners) listener();
+  });
+  return {
+    postMessage(msg) {
+      const body = Buffer.from(JSON.stringify(msg), 'utf8');
+      const header = Buffer.alloc(4);
+      header.writeUInt32LE(body.length, 0);
+      child.stdin.write(Buffer.concat([header, body]));
+    },
+    disconnect() {
+      child.stdin.end();
+      child.kill();
+    },
+    onMessage: {
+      addListener(listener) {
+        messageListeners.push(listener);
+      },
+    },
+    onDisconnect: {
+      addListener(listener) {
+        disconnectListeners.push(listener);
+      },
+    },
+  };
+}
+
+describe('saving through the Companion Helper', () => {
+  it('streams multi-chunk files without overwriting and reports the real path', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'flux-native-save-'));
+    tempHomes.push(home);
+    const downloads = join(home, 'Downloads', 'Flux', 'Videos');
+    await mkdir(downloads, { recursive: true });
+    await writeFile(join(downloads, 'clip.mp4'), 'existing');
+
+    const payload = new Uint8Array(300 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = i % 251;
+
+    const target = new NativeHelperTarget('Flux', () => spawnHostPort(home));
+    const session = await target.begin(['Videos'], 'clip.mp4');
+    await session.write(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(payload.subarray(0, 120 * 1024));
+          controller.enqueue(payload.subarray(120 * 1024));
+          controller.close();
+        },
+      }),
+    );
+
+    expect(session.fullPath).toBe(join(downloads, 'clip (1).mp4'));
+    expect(session.path.at(-1)).toBe('clip (1).mp4');
+    expect(await readFile(join(downloads, 'clip.mp4'), 'utf8')).toBe('existing');
+    const saved = await readFile(join(downloads, 'clip (1).mp4'));
+    expect(Buffer.compare(saved, Buffer.from(payload))).toBe(0);
+    expect(await readdir(downloads)).toEqual(expect.arrayContaining(['clip.mp4', 'clip (1).mp4']));
+    expect((await readdir(downloads)).some((f) => f.endsWith('.part'))).toBe(false);
+  });
+
+  it('removes the temporary file when the source stream fails and aborts', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'flux-native-abort-'));
+    tempHomes.push(home);
+    const downloads = join(home, 'Downloads', 'Flux');
+    await mkdir(downloads, { recursive: true });
+
+    const target = new NativeHelperTarget('Flux', () => spawnHostPort(home));
+    const session = await target.begin([], 'broken.bin');
+    const broken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.from([1, 2, 3]));
+        controller.error(new Error('SHA-256 mismatch'));
+      },
+    });
+    await expect(session.write(broken)).rejects.toThrow('SHA-256 mismatch');
+    await session.abort();
+    await session.abort();
+    expect(await readdir(downloads)).toEqual([]);
   });
 });

@@ -11,7 +11,12 @@ import {
 } from '../domain/model';
 import { transition } from '../domain/state';
 import { Repository } from '../storage/repository';
-import { FileHandleTarget, FolderTarget, type SaveSession } from '../storage/save-target';
+import {
+  FileHandleTarget,
+  FolderTarget,
+  NativeHelperTarget,
+  type SaveSession,
+} from '../storage/save-target';
 import { cleanupOrphans, partialFile, removePartial } from '../storage/opfs';
 import type { WorkerEvent } from '../messaging/protocol';
 import { completeBytes } from '../engine/segmentation/ranges';
@@ -78,6 +83,7 @@ class Manager implements ManagerAPI {
   private storageAt = 0;
   private releaseLock: (() => void) | null = null;
   private directory: FileSystemDirectoryHandle | null = null;
+  private helperConnected = false;
   private autoExports: Promise<unknown> = Promise.resolve();
   private armedQueues = new Set<string>();
   /** Jobs the user started explicitly; they run outside queue and download-window schedules. */
@@ -203,8 +209,16 @@ class Manager implements ManagerAPI {
         });
         this.directory = (await this.repository.getDestination()) ?? null;
         await this.refreshDestination();
+        await this.refreshHelper();
         for (const job of jobs) if (job.state === 'ASSEMBLING') this.scheduleAutoSave(job.id);
         await this.refreshStorage();
+        window.addEventListener('focus', () => {
+          void this.refreshHelper().then((connected) => {
+            if (!connected) return;
+            for (const job of this.snapshot.jobs)
+              if (job.state === 'ASSEMBLING') this.scheduleAutoSave(job.id);
+          });
+        });
         window.addEventListener('online', () => {
           for (const job of this.snapshot.jobs)
             if (job.state === 'WAITING_FOR_NETWORK')
@@ -1316,7 +1330,9 @@ class Manager implements ManagerAPI {
       throw new Error('The file must finish verification before saving.');
     if (!saveAs) {
       // Save straight into the configured location (category folder), without a dialog.
-      if (this.directory) {
+      // Only request browser folder permission synchronously when the Companion Helper is not
+      // available to write without prompting (preserves transient user activation).
+      if (this.directory && !this.helperConnected) {
         // Called before any other await so the click still counts as user activation.
         const granted = await (
           this.directory as FileSystemDirectoryHandle & {
@@ -1383,6 +1399,7 @@ class Manager implements ManagerAPI {
       transition(job, 'COMPLETED');
       job.savedDownloadId = null;
       job.savedPath = session.path;
+      if (session.fullPath) job.helperPath = session.fullPath;
       job.exported = true;
       job.exportedAt = Date.now();
       job.error = null;
@@ -1432,6 +1449,21 @@ class Manager implements ManagerAPI {
         : undefined,
     });
     return authorized;
+  }
+  private async refreshHelper() {
+    if (!isExtension) {
+      this.helperConnected = false;
+      return false;
+    }
+    const status = (await chrome.runtime
+      .sendMessage({ type: 'native-helper-status' })
+      .catch(() => null)) as { connected?: boolean } | null;
+    const connected = !!status?.connected;
+    this.helperConnected = connected;
+    if (this.snapshot.helperConnected !== connected) {
+      this.publish({ helperConnected: connected });
+    }
+    return connected;
   }
   async restoreFolderAccess() {
     this.ensureOwner();
@@ -1508,16 +1540,12 @@ class Manager implements ManagerAPI {
         const job = this.snapshot.jobs.find((item) => item.id === id);
         const settings = this.snapshot.settings;
         if (!job || job.state !== 'ASSEMBLING' || !settings.autoSave) return;
-        if (!this.directory) {
-          job.note =
-            'Choose a download folder so Flux can save this file. Verified data is retained.';
-          await this.persist(job);
-          return;
-        }
-        if (!(await this.refreshDestination())) {
+        const authorized = this.directory ? await this.refreshDestination() : false;
+        if (!authorized && !this.helperConnected) {
           if (!this.snapshot.jobs.includes(job)) return;
-          job.note =
-            'Choose the download folder again to restore saving permission. Verified data is retained.';
+          job.note = this.directory
+            ? 'Choose the download folder again to restore saving permission. Verified data is retained.'
+            : 'Choose a download folder so Flux can save this file. Verified data is retained.';
           await this.persist(job);
           return;
         }
@@ -1538,15 +1566,25 @@ class Manager implements ManagerAPI {
   /** Saves a verified file to the configured location (Downloads or chosen folder), no dialog. */
   private async saveToDestination(id: string, job: DownloadJob) {
     const settings = this.snapshot.settings;
-    if (!this.directory) throw new Error('Choose a download folder in Settings first.');
     // A folder chosen for this one download replaces the category folder.
     const folders = job.saveSubfolder
       ? folderSegments(job.saveSubfolder)
       : settings.saveByCategory
         ? categoryFolderName(job.category, settings).split('/')
         : [];
-    const session = await new FolderTarget(this.directory).begin(folders, job.filename);
-    if (!this.snapshot.jobs.includes(job) || job.state !== 'ASSEMBLING') return;
+    const authorized = this.directory ? await this.refreshDestination() : false;
+    const target =
+      this.directory && authorized
+        ? new FolderTarget(this.directory)
+        : this.helperConnected
+          ? new NativeHelperTarget(this.directory?.name)
+          : null;
+    if (!target) throw new Error('Choose a download folder in Settings first.');
+    const session = await target.begin(folders, job.filename);
+    if (!this.snapshot.jobs.includes(job) || job.state !== 'ASSEMBLING') {
+      await session.abort();
+      return;
+    }
     await this.writeExport(id, session, job);
   }
   /** Turns automatic saving on or off from the main page. */

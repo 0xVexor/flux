@@ -302,6 +302,7 @@ export interface NewDownload {
 export interface Snapshot {
   traffic?: { used: number; limit: number; resetsAt: number };
   destination?: { name: string; authorized: boolean };
+  helperConnected?: boolean;
   jobs: DownloadJob[];
   settings: Settings;
   ready: boolean;

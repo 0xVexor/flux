@@ -60,6 +60,7 @@ exit 0
 
   const issPath = resolve(outDir, 'flux-helper.iss');
   const iss = `[Setup]
+AppId={{8F5E3B2A-7C91-4E2A-9B0D-5A7F2C1E84D0}}
 AppName=Flux Companion Helper
 AppVersion=1.1.0
 DefaultDirName={localappdata}\\FluxHelper
@@ -75,6 +76,18 @@ Source: "${stage}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cre
 
 [Run]
 Filename: "{app}\\node.exe"; Parameters: """{app}\\setup-win.mjs"""; Flags: runhidden waituntilterminated
+
+[UninstallRun]
+Filename: "reg"; Parameters: "delete ""HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.flux.downloader"" /f"; Flags: runhidden; RunOnceId: "DelChromeHost"
+Filename: "reg"; Parameters: "delete ""HKCU\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\com.flux.downloader"" /f"; Flags: runhidden; RunOnceId: "DelBraveHost"
+Filename: "reg"; Parameters: "delete ""HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.flux.downloader"" /f"; Flags: runhidden; RunOnceId: "DelEdgeHost"
+Filename: "reg"; Parameters: "delete ""HKCU\\Software\\Chromium\\NativeMessagingHosts\\com.flux.downloader"" /f"; Flags: runhidden; RunOnceId: "DelChromiumHost"
+Filename: "reg"; Parameters: "delete ""HKCU\\Software\\Mozilla\\NativeMessagingHosts\\com.flux.downloader"" /f"; Flags: runhidden; RunOnceId: "DelFirefoxHost"
+
+[UninstallDelete]
+Type: files; Name: "{app}\\flux-host.bat"
+Type: files; Name: "{app}\\com.flux.downloader.chrome.json"
+Type: files; Name: "{app}\\com.flux.downloader.firefox.json"
 `;
   await writeFile(issPath, iss, 'utf8');
   const isccCandidates = [

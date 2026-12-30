@@ -26,10 +26,11 @@ interface SaveSession {
 
 ## Targets today
 
-| Target             | Used for                                 |
-| ------------------ | ---------------------------------------- |
-| `FolderTarget`     | The folder chosen in Settings (autosave) |
-| `FileHandleTarget` | A file chosen in the Save As dialog      |
+| Target               | Used for                                                   |
+| -------------------- | ---------------------------------------------------------- |
+| `FolderTarget`       | The folder chosen in Settings (autosave)                   |
+| `FileHandleTarget`   | A file chosen in the Save As dialog                        |
+| `NativeHelperTarget` | Optional Companion Helper (writes without browser prompts) |
 
 ## Adding a target (for example a native helper)
 

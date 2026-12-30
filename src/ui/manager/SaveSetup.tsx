@@ -17,13 +17,15 @@ export function SaveSetup({
   const [hidden, dismiss] = useDismissed('saving');
   const supportsPicker =
     typeof (globalThis as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function';
-  // Flux writes files itself; without a chosen folder, finished downloads wait for one.
-  const blocked = supportsPicker && settings.autoSave && !snapshot.destination;
+  // When the Companion Helper is connected, Flux writes directly without asking Chrome again.
+  const blocked =
+    supportsPicker && settings.autoSave && !snapshot.destination && !snapshot.helperConnected;
   const needsAccess =
     supportsPicker &&
     settings.autoSave &&
     !!snapshot.destination &&
-    snapshot.destination.authorized === false;
+    snapshot.destination.authorized === false &&
+    !snapshot.helperConnected;
   if (needsAccess)
     return (
       <section className="ds-alert is-warning is-spaced" aria-label="Automatic saving">
